@@ -116,7 +116,10 @@ class ProductBoundaryTests(unittest.TestCase):
             self.headers = {
                 name: {
                     "Authorization": "Bearer "
-                    + create_access_token(identity=name, additional_claims={"mfa": True})
+                    + create_access_token(
+                        identity=name,
+                        additional_claims={"assurance": "password", "auth_version": 0},
+                    )
                 }
                 for name in ("alice", "bob")
             }
@@ -149,10 +152,25 @@ class ProductBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(result.exit_code, 0, result.output)
         if not revoke:
-            result = self.client.post(
-                "/api/mfa/bind/device", json={"device_id": "door_a"}, headers=self.headers[name]
-            )
-            self.assertEqual(result.status_code, 200)
+            # Legacy queue fixtures retain a device binding issued before the role split.
+            with self.app.app_context():
+                user = User.query.filter_by(username=name).one()
+                binding = MFACredential.query.filter_by(
+                    user_id=user.id, credential_type="device", device_id="door_a"
+                ).first()
+                if binding is None:
+                    db.session.add(
+                        MFACredential(
+                            user_id=user.id,
+                            credential_type="device",
+                            device_id="door_a",
+                            credential_data="",
+                            is_active=True,
+                        )
+                    )
+                else:
+                    binding.is_active = True
+                db.session.commit()
 
     def handshake(self, password):
         spake = Spake2Client("door_a", password)
@@ -291,7 +309,7 @@ class ProductBoundaryTests(unittest.TestCase):
                 json={"device_id": "door_a", "action": "LOCK"},
                 headers=self.headers["alice"],
             ).status_code,
-            403,
+            404,
         )
         with self.app.app_context():
             self.assertFalse(db.session.get(DeviceProvisioning, "door_a").enabled)
@@ -390,32 +408,36 @@ class ProductBoundaryTests(unittest.TestCase):
             self.assertIsNone(db.session.get(DeviceProvisioning, "missing"))
             self.assertTrue(db.session.get(DeviceProvisioning, "door_a").enabled)
 
-    def test_device_id_does_not_grant_access_and_revocation_prevents_rebinding(self):
+    def test_only_explicit_operator_grant_changes_resident_access(self):
         self.provision()
-        body = {"device_id": "door_a"}
-        path = "/api/mfa/bind/device"
-        self.assertEqual(
-            self.client.post(path, json=body, headers=self.headers["alice"]).status_code, 403
-        )
+
+        def visible():
+            return self.client.get("/api/resident/overview", headers=self.headers["alice"]).json[
+                "doors"
+            ]
+
+        for action in ("bind", "unbind"):
+            self.assertEqual(
+                self.client.post(
+                    f"/api/mfa/{action}/device",
+                    json={"device_id": "door_a"},
+                    headers=self.headers["alice"],
+                ).status_code,
+                404,
+            )
+        self.assertEqual(visible(), [])
         self.grant()
-        self.assertEqual(
-            self.client.post(path, json=body, headers=self.headers["alice"]).status_code, 200
-        )
+        self.assertTrue(visible()[0]["granted"])
         self.assertEqual(
             self.client.get(
                 "/api/device/status?device_id=door_a", headers=self.headers["bob"]
             ).status_code,
             403,
         )
-        self.assertEqual(
-            self.client.get("/api/device/status", headers=self.headers["bob"]).json, []
-        )
         self.grant(revoke=True)
-        self.assertEqual(
-            self.client.post(path, json=body, headers=self.headers["alice"]).status_code, 403
-        )
+        self.assertEqual(visible(), [])
 
-    def test_private_images_validate_bytes_and_enforce_device_scope(self):
+    def test_private_images_validate_bytes_and_require_administrator(self):
         session = self.handshake(self.provision())
         self.grant()
         output = BytesIO()
@@ -433,6 +455,17 @@ class ProductBoundaryTests(unittest.TestCase):
         path = response.json["snapshot"]
         self.assertEqual(self.client.get(path).status_code, 401)
         self.assertEqual(self.client.get(path, headers=self.headers["bob"]).status_code, 403)
+        self.assertEqual(self.client.get(path, headers=self.headers["alice"]).status_code, 403)
+        with self.app.app_context():
+            User.query.filter_by(username="alice").one().role = "admin"
+            db.session.commit()
+            self.headers["alice"] = {
+                "Authorization": "Bearer "
+                + create_access_token(
+                    identity="alice",
+                    additional_claims={"assurance": "password_totp", "auth_version": 0},
+                )
+            }
         response = self.client.get(path, headers=self.headers["alice"])
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "image/jpeg")

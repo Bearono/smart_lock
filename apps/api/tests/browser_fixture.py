@@ -8,12 +8,14 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
+import os
 
 from flask import request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app, db, bcrypt
-from app.models import Device, DeviceGrant, MFACredential, User
+from app.models import Device, DeviceGrant, DeviceProvisioning, User
+from app.security_store import _cipher
 
 
 if __name__ == "__main__":
@@ -39,20 +41,27 @@ if __name__ == "__main__":
                 role="admin",
                 password_hash=bcrypt.generate_password_hash("local-qa-password").decode(),
             )
-            db.session.add(user)
+            resident = User(
+                username="qa_resident",
+                status="approved",
+                role="user",
+                password_hash=bcrypt.generate_password_hash("local-qa-password").decode(),
+            )
+            db.session.add_all([user, resident])
             db.session.flush()
+            db.session.add(DeviceGrant(user_id=resident.id, device_id="qa_front"))
             for device_id in ("qa_front", "qa_back"):
                 db.session.add(
                     Device(device_id=device_id, is_online=True, last_update=datetime.now())
                 )
-                db.session.add(DeviceGrant(user_id=user.id, device_id=device_id))
                 db.session.add(
-                    MFACredential(
-                        user_id=user.id,
-                        credential_type="device",
+                    DeviceProvisioning(
                         device_id=device_id,
-                        credential_data="",
-                        is_active=True,
+                        enabled=True,
+                        service_url="https://127.0.0.1:1",
+                        encrypted_password=_cipher().encrypt(
+                            b"local-fixture-only-device-password-12345"
+                        ),
                     )
                 )
             db.session.commit()
@@ -64,4 +73,9 @@ if __name__ == "__main__":
                 Device.query.update({"last_update": datetime.now(), "is_online": True})
                 db.session.commit()
 
-        app.run(host="127.0.0.1", port=8000, debug=False, use_reloader=False)
+        app.run(
+            host="127.0.0.1",
+            port=int(os.environ.get("SMARTLOCK_BROWSER_FIXTURE_PORT", "8000")),
+            debug=False,
+            use_reloader=False,
+        )

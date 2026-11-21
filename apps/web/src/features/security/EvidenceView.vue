@@ -74,11 +74,6 @@ onMounted(refresh)
         </p>
       </div>
     </section>
-    <InlineNotice tone="warning">
-      <ul>
-        <li v-for="item in data.limitations" :key="item">{{ item }}</li>
-      </ul>
-    </InlineNotice>
   </div>
   <p v-else-if="loading" role="status">正在读取安全事实…</p>
 </template>

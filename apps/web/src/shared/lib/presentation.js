@@ -1,4 +1,5 @@
 const actions = {
+  DEVICE_RENAMED: '设备名称已更新',
   REMOTE_LOCK: '上锁命令已提交',
   BLOCKED_LOCKED_DEVICE_ATTEMPT: '认证已锁定，本次开门被拦截',
   TOKEN_UNLOCK: '开门命令已提交',
@@ -14,6 +15,23 @@ const actions = {
 export function actionLabel(value) {
   if (typeof value === 'string' && value.startsWith('ADMIN_UNLOCK_DEVICE_FOR_'))
     return '管理员已解除设备认证锁定'
+  if (typeof value !== 'string') return '未提供'
+  for (const [prefix, label] of [
+    ['ADMIN_APPROVE_USER_', '批准住户'],
+    ['ADMIN_REJECT_USER_', '拒绝住户']
+  ]) {
+    if (value.startsWith(prefix)) return label + ' · ' + value.slice(prefix.length)
+  }
+  const [kind, user, door] = value.split(':')
+  if (kind === 'GRANT' && door) return '授予通行权 · ' + user + ' · ' + door
+  if (kind === 'REVOKE' && door) return '撤销通行权 · ' + user + ' · ' + door
+  const changes = {
+    PASSWORD_CHANGE: '修改账户密码',
+    ACCOUNT_RECOVERY: '恢复账户',
+    ENROLLMENT_IMPORTED: '关联既有人脸模板',
+    ENROLLMENT_COMPLETED: '完成人脸登记'
+  }
+  if (user && changes[kind]) return changes[kind] + ' · ' + user
   return actions[value] || value || '未提供'
 }
 export function alarmLabel(value) {

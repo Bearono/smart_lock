@@ -80,6 +80,20 @@ def _get_detector(conf_threshold: float = 0.5) -> DnnFaceDetector:
 
 
 @serialized_inference
+def face_count(image):
+    return len(_get_detector().detect(image))
+
+
+@serialized_inference
+def recognize_entry_frame(image):
+    from enrollment import template_revision
+
+    identity, similarity, liveness = recognize_with_pad(image)
+    revision = template_revision(_get_templates()[identity]) if identity else None
+    return identity, similarity, liveness, revision
+
+
+@serialized_inference
 def recognize_with_pad(image: np.ndarray):
     """Identity and presentation evidence from one frame under the same inference lock."""
     try:

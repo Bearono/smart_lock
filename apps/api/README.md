@@ -5,8 +5,8 @@ Flask 模块化单体，负责账户、权限、MFA、私有媒体、访客、�
 - `app/__init__.py`：应用工厂与 HTTP 组件装配。
 - `app/extensions.py`：未绑定的数据库和认证扩展，供模型与服务依赖。
 - `app/http_hooks.py` / `session_hooks.py`：请求校验、错误契约、健康检查和登录校验。
-- `app/routes`：HTTP 契约；MFA 按 credentials、bindings、door、guests 分组。
-- `app/door_auth.py`、`face_challenges.py`：认证策略和设备挑战派发。
+- `app/routes`：工作区、设备、访客与管理接口。
+- `app/entry_flow.py`、`app/door_commands.py`：设备主动通行、按门授权、命令与回执。
 - `app/secure_payload.py`、`media_ingest.py`：设备信封验证和图片入库。
 - 其他业务模块按账户、权限、指令、存储、运维职责命名；不依赖 HTTP 路由。
 - `tests`：隔离数据库、协议、权限与发布回归。

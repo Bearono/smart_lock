@@ -79,7 +79,45 @@ def upgrade_schema():
         from app.media_storage import migrate_media
 
         migrate_media()
+    migrate_portal_authority()
     db.session.commit()
+
+
+def migrate_portal_authority():
+    from app.models import (
+        AuthSession,
+        DoorCommand,
+        GuestPass,
+        LoginChallenge,
+        PortalMigration,
+        UnlockToken,
+        User,
+    )
+
+    version = "role-workspaces-v1"
+    if db.session.get(PortalMigration, version):
+        return
+    LoginChallenge.query.filter_by(consumed=False).update({"consumed": True})
+    AuthSession.query.filter(
+        AuthSession.status.in_(["pending", "processing", "face_verified", "totp_required"])
+    ).update({"status": "failed"})
+    UnlockToken.query.filter(UnlockToken.request_id.not_like("guest!_%", escape="!")).update(
+        {"is_used": True}, synchronize_session=False
+    )
+    resident_passes = GuestPass.query.filter(
+        GuestPass.created_by.in_(db.select(User.id).where(User.role != "admin"))
+    )
+    resident_passes.update({"is_active": False}, synchronize_session=False)
+    DoorCommand.query.filter(
+        DoorCommand.status == "pending",
+        db.or_(
+            DoorCommand.guest_pass_id.is_(None),
+            DoorCommand.guest_pass_id.in_(
+                db.select(GuestPass.id).where(GuestPass.is_active.is_(False))
+            ),
+        ),
+    ).update({"status": "revoked"}, synchronize_session=False)
+    db.session.add(PortalMigration(version=version))
 
 
 def verify_schema():

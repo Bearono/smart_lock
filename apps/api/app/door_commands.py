@@ -39,22 +39,35 @@ def refresh(command, now=None):
         state = "expired"
     else:
         user = db.session.get(User, command.user_id) if command.user_id else None
-        binding = device_binding(command.user_id, command.device_id) if user else None
-        if (
-            not user
-            or user.status != "approved"
-            or not binding
-            or (command.target_status == "UNLOCKED" and binding.is_locked)
-        ):
-            state = "revoked"
         if command.guest_pass_id is not None:
+            from app.guest_authority import valid_issuer
+
             guest = db.session.get(GuestPass, command.guest_pass_id)
             if (
                 not guest
+                or not valid_issuer(user, command.device_id)
+                or guest.created_by != command.user_id
+                or guest.device_id != command.device_id
                 or not guest.is_active
                 or not guest.valid_from <= datetime.fromtimestamp(now) < guest.valid_until
             ):
                 state = "revoked"
+        else:
+            from app.entry_flow import EntryAttempt, permission_reason
+
+            attempt = EntryAttempt.query.filter_by(command_id=command.id).first()
+            if attempt:
+                if permission_reason(user, command.device_id, attempt.revision):
+                    state = "revoked"
+            else:
+                binding = device_binding(command.user_id, command.device_id) if user else None
+                if (
+                    not user
+                    or user.status != "approved"
+                    or not binding
+                    or (command.target_status == "UNLOCKED" and binding.is_locked)
+                ):
+                    state = "revoked"
     if state:
         DoorCommand.query.filter_by(id=command.id, status="pending").update(
             {"status": state}, synchronize_session=False

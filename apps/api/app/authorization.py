@@ -6,14 +6,32 @@ login, authentication challenge, guest pass, token or queued door command.
 
 from sqlalchemy import func
 
-from app.models import AuthSession, DoorCommand, GuestPass, LoginChallenge, UnlockToken, User
+from app.models import (
+    AuthSession,
+    DoorCommand,
+    FaceEnrollment,
+    GuestPass,
+    LoginChallenge,
+    UnlockToken,
+    User,
+)
 
 
 def revoke_access(user_id: int, device_id: str | None = None) -> None:
+    enrollments = FaceEnrollment.query.filter_by(user_id=user_id)
+    if device_id is not None:
+        enrollments = enrollments.filter_by(device_id=device_id)
+    enrollments.filter(FaceEnrollment.status.in_(["capturing", "activating"])).update(
+        {"status": "failed", "attempt": None, "candidate": None}, synchronize_session="fetch"
+    )
     for model in (AuthSession, UnlockToken, DoorCommand):
         query = model.query.filter_by(user_id=user_id)
         if device_id is not None:
             query = query.filter_by(device_id=device_id)
+            if model is DoorCommand:
+                query = query.filter(DoorCommand.guest_pass_id.is_(None))
+            if model is UnlockToken:
+                query = query.filter(UnlockToken.request_id.not_like("guest!_%", escape="!"))
         if model is AuthSession:
             query.filter(model.status.in_(["pending", "processing", "face_verified"])).update(
                 {"status": "failed"}, synchronize_session="fetch"
@@ -24,11 +42,10 @@ def revoke_access(user_id: int, device_id: str | None = None) -> None:
             query.filter_by(status="pending").update(
                 {"status": "revoked"}, synchronize_session="fetch"
             )
-    passes = GuestPass.query.filter_by(created_by=user_id)
-    if device_id is not None:
-        passes = passes.filter_by(device_id=device_id)
-    passes.update({"is_active": False}, synchronize_session="fetch")
     if device_id is None:
+        GuestPass.query.filter_by(created_by=user_id).update(
+            {"is_active": False}, synchronize_session="fetch"
+        )
         LoginChallenge.query.filter_by(user_id=user_id).update(
             {"consumed": True}, synchronize_session="fetch"
         )

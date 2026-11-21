@@ -4,9 +4,9 @@ from io import BytesIO
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, abort
-from flask_jwt_extended import jwt_required
 
 from app.extensions import db
+from app.routes.admin import admin_required
 from app.models import MediaAsset
 from app.permissions import require_device
 from app.media_storage import unprotect
@@ -17,7 +17,7 @@ secure_bp = Blueprint("secure", __name__)
 
 
 @secure_bp.route("/api/media/<filename>")
-@jwt_required()
+@admin_required
 def media(filename):
     asset = db.session.get(MediaAsset, filename)
     if not asset:
@@ -31,7 +31,7 @@ def media(filename):
 
 
 @secure_bp.route("/api/snapshot/clear", methods=["POST"])
-@jwt_required()
+@admin_required
 def clear_snapshot():
     data = request.get_json() or {}
     snapshot = data.get("snapshot") or data.get("snapshot_url")

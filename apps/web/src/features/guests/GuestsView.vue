@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { GuestPass, GuestCreation } from '../../shared/api/records'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { mfa } from '../../shared/api/index.ts'
 import { useResource } from '../../shared/lib/useResource.ts'
-import { useDoorSession } from '../door/useDoorSession.ts'
+import { device } from '../../shared/api'
+import type { Device } from '../../shared/api/contracts'
 import { errorMessage, serverTime, guestState } from '../../shared/lib/presentation.js'
 import PageHeading from '../../shared/ui/PageHeading.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
@@ -11,7 +12,11 @@ import EmptyState from '../../shared/ui/EmptyState.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
 import AppIcon from '../../shared/ui/AppIcon.vue'
-const { devices, selectedId, authStatus } = useDoorSession()
+const deviceList = useResource<Device[]>(
+  async () => ({ data: (await device.getStatus()).data as Device[] }),
+  []
+)
+const eligibleDevices = deviceList.data
 const resource = useResource<GuestPass[]>(mfa.listGuest, [])
 const { data, loading, error } = resource
 const form = reactive({ name: '', deviceId: '', hours: 24, uses: 1 })
@@ -21,17 +26,9 @@ const createOpen = ref(false),
   result = ref<GuestCreation | null>(null),
   revokeTarget = ref<GuestPass | null>(null),
   copied = ref(false)
-const eligibleDevices = computed(() =>
-  devices.value.filter((item) =>
-    authStatus.value?.devices?.some(
-      (binding) => binding.device_id === item.device_id && binding.is_active
-    )
-  )
-)
+
 function openCreate() {
-  form.deviceId = eligibleDevices.value.some((item) => item.device_id === selectedId.value)
-    ? selectedId.value
-    : eligibleDevices.value[0]?.device_id || ''
+  form.deviceId = eligibleDevices.value[0]?.device_id || ''
   mutationError.value = ''
   result.value = null
   createOpen.value = true
@@ -86,26 +83,37 @@ async function revoke() {
     busy.value = false
   }
 }
-onMounted(resource.load)
+function refresh() {
+  return Promise.all([resource.load(), deviceList.load()])
+}
+onMounted(refresh)
 function askRevoke(pass: GuestPass) {
   revokeTarget.value = pass
   mutationError.value = ''
 }
 </script>
 <template>
-  <PageHeading title="访客">
-    <button class="button" :disabled="loading" @click="resource.load">刷新</button>
-    <button class="button button--primary" @click="openCreate">
+  <PageHeading title="访客凭证">
+    <button class="button" :disabled="loading || deviceList.loading.value" @click="refresh">
+      刷新
+    </button>
+    <button
+      class="button button--primary"
+      :disabled="deviceList.loading.value || !eligibleDevices.length"
+      @click="openCreate"
+    >
       <AppIcon name="guests" :size="18" />
       创建访客凭证
     </button>
   </PageHeading>
   <div class="stack">
-    <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
+    <InlineNotice v-if="error || deviceList.error.value" tone="danger">
+      {{ error || deviceList.error.value }}
+    </InlineNotice>
     <section class="panel">
       <div class="panel-head">
         <div>
-          <h3>我的访客凭证</h3>
+          <h3>已签发凭证</h3>
         </div>
       </div>
       <div v-if="loading" class="loading-line" />
@@ -149,7 +157,6 @@ function askRevoke(pass: GuestPass) {
         <EmptyState
           v-else
           :title="loading ? '正在获取访客凭证' : error ? '访客凭证加载失败' : '尚未创建访客凭证'"
-          description="为已绑定设备创建临时凭证，交给来访者使用。"
           icon="guests"
         />
       </div>
@@ -178,17 +185,17 @@ function askRevoke(pass: GuestPass) {
         <div class="field">
           <label for="guest-device">目标设备</label>
           <select id="guest-device" v-model="form.deviceId" required>
-            <option disabled value="">请先绑定设备认证</option>
+            <option disabled value="">选择设备</option>
             <option v-for="item in eligibleDevices" :key="item.device_id" :value="item.device_id">
               {{ item.display_name || item.device_id }}
             </option>
           </select>
           <RouterLink
             v-if="!eligibleDevices.length"
-            to="/dashboard/security"
+            to="/admin/devices"
             @click="createOpen = false"
           >
-            前往账户与安全绑定设备
+            查看设备
           </RouterLink>
         </div>
         <div class="field">
@@ -226,10 +233,7 @@ function askRevoke(pass: GuestPass) {
             <p class="subtext">1–100 次验证</p>
           </div>
         </div>
-        <InlineNotice>
-          将为 {{ form.deviceId || '所选设备' }} 创建立即生效的凭证，有效
-          {{ form.hours }} 小时，可验证 {{ form.uses }} 次。
-        </InlineNotice>
+
         <button class="button button--primary" :disabled="busy || !form.deviceId">
           {{ busy ? '创建中…' : '确认创建' }}
         </button>

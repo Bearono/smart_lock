@@ -4,7 +4,6 @@ import time
 from pathlib import Path
 from threading import RLock
 
-import cv2
 import requests
 from requests import HTTPError
 
@@ -95,9 +94,26 @@ class NetworkTransmitter:
             response.raise_for_status()
             if payload.get("status") == "error":
                 raise ValueError(payload.get("msg") or "Backend rejected secure request")
-            if endpoint == "/api/lock/sync":
+            if endpoint in (
+                "/api/lock/sync",
+                "/api/device/entry/challenge",
+                "/api/device/entry/result",
+            ):
                 payload = SecureResponse.verify(session, packet["header"], endpoint, payload)
             return payload
+
+    def entry_challenge(self, attempt_id):
+        return self._send_secure("/api/device/entry/challenge", {"attempt_id": attempt_id})
+
+    def entry_result(self, attempt_id, nonce, outcome):
+        return self._send_secure(
+            "/api/device/entry/result",
+            {
+                "attempt_id": attempt_id,
+                "nonce": nonce,
+                **outcome,
+            },
+        )
 
     def _send_encrypted(self, endpoint, data_dict, unlock_token=None):
         try:
@@ -119,16 +135,9 @@ class NetworkTransmitter:
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             return {"status": "error", "msg": str(exc), "http_status": 502}
 
-    def send_recognition_result(self, user_id, confidence):
-        data = {
-            "type": "recognition",
-            "user_id": user_id,
-            "confidence": confidence,
-            "timestamp": int(time.time()),
-        }
-        return self._send_encrypted("/api/secure/upload", data)
-
     def upload_image(self, frame):
+        import cv2
+
         success, buffer = cv2.imencode(".jpg", frame)
         if not success:
             return {"status": "error", "msg": "Failed to encode image"}
@@ -140,41 +149,6 @@ class NetworkTransmitter:
             "timestamp": int(time.time()),
         }
         return self._send_encrypted("/api/secure/upload", data)
-
-    def send_auth_result(
-        self,
-        request_id,
-        face_user_id,
-        similarity_score,
-        liveness_score=None,
-        frame=None,
-        session_nonce=None,
-    ):
-        data = {
-            "request_id": request_id,
-            "device_id": self.device_id,
-            "face_user_id": face_user_id,
-            "similarity_score": similarity_score,
-            "liveness_score": liveness_score or 0.0,
-            "session_nonce": session_nonce,
-            "timestamp": int(time.time()),
-        }
-        if frame is not None:
-            success, buffer = cv2.imencode(".jpg", frame)
-            if success:
-                data["snapshot_image"] = base64.b64encode(buffer).decode("utf-8")
-        return self._send_encrypted("/api/mfa/open-door/face-result", data)
-
-    def consume_unlock_token(self, unlock_token):
-        """Consume a browser-issued bearer capability; this is not GPIO acknowledgement."""
-        response = requests.post(
-            f"{self.remote_url}/api/lock/unlock-token/verify",
-            json={"device_id": self.device_id, "unlock_token": unlock_token},
-            timeout=10,
-            verify=self.ca_bundle,
-        )
-        response.raise_for_status()
-        return response.json()
 
     def heartbeat(self, lock_status, **status):
         return self._send_secure(

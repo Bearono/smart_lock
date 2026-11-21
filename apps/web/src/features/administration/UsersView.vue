@@ -3,16 +3,35 @@ import type { Member } from '../../shared/api/records'
 import { ref, computed, onMounted } from 'vue'
 import { admin, mfa } from '../../shared/api/index.ts'
 import { useResource } from '../../shared/lib/useResource.ts'
-import { useDoorSession } from '../door/useDoorSession.ts'
+import { device } from '../../shared/api'
+import { portal, type Enrollment } from '../../shared/api/portal'
+import { enrollmentLabel } from '../../shared/lib/passage'
+import { useRoute } from 'vue-router'
 import { errorMessage, serverTime } from '../../shared/lib/presentation.js'
 import PageHeading from '../../shared/ui/PageHeading.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
 import EmptyState from '../../shared/ui/EmptyState.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
-const session = useDoorSession()
-const { devices } = session
-const filter = ref('pending'),
+const route = useRoute()
+const deviceList = useResource(
+  async () => ({
+    data: (await device.getStatus()).data as import('../../shared/api/contracts').Device[]
+  }),
+  []
+)
+const devices = deviceList.data
+const enrollments = useResource<Enrollment[], [number]>(
+  async (id) => ({ data: (await portal.enrollments(id)).data.items }),
+  []
+)
+const enrollmentBusy = ref(false),
+  enrollmentError = ref(''),
+  enrollmentDevice = ref(''),
+  templateName = ref(''),
+  ownerConfirmed = ref(false),
+  importOpen = ref(false)
+const filter = ref(route.query.status === 'pending' ? 'pending' : ''),
   search = ref(''),
   selected = ref<Member | null>(null),
   pendingAction = ref<{ type: string; user: Member } | null>(null)
@@ -44,8 +63,47 @@ const visibleUsers = computed(() =>
 const labels: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝' }
 async function select(user: Member) {
   selected.value = user
+  templateName.value = user.username
+  ownerConfirmed.value = false
+  success.value = ''
   grantErrors.value = {}
-  await grants.load(user.id)
+  enrollmentDevice.value =
+    devices.value.find((d) => d.device_id === route.query.device_id)?.device_id ||
+    devices.value[0]?.device_id ||
+    ''
+  enrollmentError.value = ''
+  enrollments.data.value = []
+  await Promise.all([grants.load(user.id), enrollments.load(user.id)])
+}
+function openImport(user: Member) {
+  importOpen.value = true
+  enrollmentError.value = ''
+  ownerConfirmed.value = false
+  templateName.value = user.username
+}
+async function startEnrollment(importExisting = false) {
+  const user = selected.value
+  if (!user || !enrollmentDevice.value || enrollmentBusy.value) return
+  enrollmentBusy.value = true
+  enrollmentError.value = ''
+  success.value = ''
+  try {
+    if (importExisting) {
+      if (!ownerConfirmed.value || !templateName.value.trim()) return
+      await portal.importEnrollment(user.id, enrollmentDevice.value, templateName.value.trim())
+    } else await portal.enroll(user.id, enrollmentDevice.value)
+    if (selected.value?.id === user.id) {
+      success.value = importExisting ? '已关联现有人脸模板' : '现场采集请求已处理'
+      ownerConfirmed.value = false
+      importOpen.value = false
+    }
+  } catch (failure) {
+    if (selected.value?.id === user.id)
+      enrollmentError.value = errorMessage(failure, '采集结果未确认，请刷新登记状态')
+  } finally {
+    if (selected.value?.id === user.id) await enrollments.load(user.id)
+    enrollmentBusy.value = false
+  }
 }
 async function setGrant(id: string, granted: boolean) {
   const userId = selected.value?.id
@@ -55,7 +113,6 @@ async function setGrant(id: string, granted: boolean) {
   try {
     await admin.setDeviceGrant(userId, id, granted)
     if (selected.value?.id === userId) await grants.load(userId)
-    await session.refreshAuth()
   } catch (failure) {
     if (selected.value?.id === userId) {
       grantErrors.value = {
@@ -86,21 +143,24 @@ async function perform() {
     success.value = '操作已完成'
     if (selected.value?.id === user.id) selected.value = null
     await users.load()
-    await session.refreshAuth()
   } catch (failure) {
     actionError.value = errorMessage(failure, '操作结果未确认，请刷新用户信息核查')
   } finally {
     actionBusy.value = false
   }
 }
-onMounted(users.load)
+onMounted(async () => {
+  await Promise.all([users.load(), deviceList.load()])
+  const target = data.value.find((member) => member.id === Number(route.query.user_id))
+  if (target) await select(target)
+})
 function changeFilter() {
   selected.value = null
   users.load()
 }
 </script>
 <template>
-  <PageHeading title="成员与权限">
+  <PageHeading title="住户与权限">
     <button class="button" :disabled="loading" @click="users.load">刷新用户</button>
   </PageHeading>
   <div class="stack">
@@ -196,6 +256,55 @@ function changeFilter() {
             </StatusBadge>
           </div>
           <div class="panel-body stack">
+            <InlineNotice v-if="deviceList.error.value" tone="danger">
+              {{ deviceList.error.value }}
+            </InlineNotice>
+            <section v-if="selected.status === 'approved'" class="stack stack--small">
+              <h3>现场人脸登记</h3>
+              <InlineNotice v-if="enrollmentError || enrollments.error.value" tone="danger">
+                {{ enrollmentError || enrollments.error.value }}
+              </InlineNotice>
+              <p
+                v-for="item in enrollments.data.value"
+                :key="item.device_id || 'request'"
+                class="subtext"
+              >
+                {{ item.display_name || item.device_id || '待分配门' }} ·
+                {{ enrollmentLabel(item.status) }}
+                <template v-if="item.enrolled">· 已有人脸模板</template>
+              </p>
+              <form class="form-section" @submit.prevent="startEnrollment()">
+                <div class="field">
+                  <label for="enroll-device">采集设备</label>
+                  <select
+                    id="enroll-device"
+                    v-model="enrollmentDevice"
+                    required
+                    :disabled="enrollmentBusy"
+                  >
+                    <option disabled value="">选择设备</option>
+                    <option v-for="door in devices" :key="door.device_id" :value="door.device_id">
+                      {{ door.display_name || door.device_id }}
+                    </option>
+                  </select>
+                </div>
+                <p class="subtext">请核对本人身份，并让该住户正对所选设备。</p>
+                <button
+                  class="button button--primary"
+                  :disabled="!enrollmentDevice || enrollmentBusy"
+                >
+                  {{ enrollmentBusy ? '正在采集…' : '确认身份并开始采集' }}
+                </button>
+              </form>
+              <button
+                class="table-action"
+                :disabled="!enrollmentDevice || enrollmentBusy"
+                @click="openImport(selected)"
+              >
+                关联设备已有模板
+              </button>
+            </section>
+            <h3>通行授权</h3>
             <InlineNotice v-if="grants.error.value" tone="danger">
               {{ grants.error.value }}
               <button class="table-action" @click="grants.load(selected.id)">重试</button>
@@ -246,6 +355,41 @@ function changeFilter() {
       </section>
     </div>
   </div>
+  <AppDialog
+    v-if="importOpen && selected"
+    title="关联现有人脸模板"
+    @close="!enrollmentBusy && (importOpen = false)"
+  >
+    <form class="form-section" @submit.prevent="startEnrollment(true)">
+      <p>
+        住户「{{ selected.username }}」 ·
+        {{
+          devices.find((d) => d.device_id === enrollmentDevice)?.display_name || enrollmentDevice
+        }}
+      </p>
+      <div class="field">
+        <label for="template-name">设备上的原模板名称</label>
+        <input
+          id="template-name"
+          v-model="templateName"
+          maxlength="80"
+          required
+          @input="ownerConfirmed = false"
+        />
+      </div>
+      <label class="ownership-check">
+        <input v-model="ownerConfirmed" type="checkbox" required />
+        <span>已核实此模板属于该住户本人</span>
+      </label>
+      <InlineNotice v-if="enrollmentError" tone="danger">{{ enrollmentError }}</InlineNotice>
+      <button
+        class="button button--primary"
+        :disabled="enrollmentBusy || !ownerConfirmed || !templateName.trim()"
+      >
+        确认关联
+      </button>
+    </form>
+  </AppDialog>
   <AppDialog
     v-if="pendingAction"
     :title="

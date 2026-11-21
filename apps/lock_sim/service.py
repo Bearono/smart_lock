@@ -1,10 +1,12 @@
 """Authenticated ARM lock simulator; use only with the explicit simulator profile."""
 
+import atexit
 import hmac
 import os
 from pathlib import Path
 import platform
 import sqlite3
+from threading import Event, Thread
 
 from flask import Flask, jsonify, request
 from smartlock_protocol.command_auth import verify
@@ -12,12 +14,24 @@ from state import StateStore
 from viewer import viewer_token
 
 
-def create_app(secret, state_path, *, allow_faults=False, clock=None):
+def create_app(secret, state_path, *, allow_faults=False, clock=None, run_timer=False):
     if not isinstance(secret, str) or len(secret.encode()) < 32:
         raise ValueError("Simulator requires an independent secret of at least 32 bytes")
     app = Flask(__name__, static_folder=Path(__file__).with_name("static"))
     app.config["MAX_CONTENT_LENGTH"] = 4096
     store = StateStore(state_path, **({"clock": clock} if clock else {}))
+    if run_timer:
+        stopped = Event()
+
+        def check_deadline():
+            while not stopped.wait(0.25):
+                try:
+                    store.relock_if_due()
+                except sqlite3.OperationalError:
+                    app.logger.exception("Unable to update simulated bolt")
+
+        Thread(target=check_deadline, name="simulator-relock", daemon=True).start()
+        atexit.register(stopped.set)
     display_token = viewer_token(secret)
 
     @app.before_request
@@ -105,4 +119,5 @@ def from_environment():
         secret,
         Path(os.environ.get("DEVICE_STATE_DIR", "/data")) / "lock.db",
         allow_faults=os.environ.get("SIMULATOR_ALLOW_FAULTS") == "true",
+        run_timer=True,
     )

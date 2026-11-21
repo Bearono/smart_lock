@@ -89,6 +89,8 @@ python deploy/pi_tunnel.py --host PI_ADDRESS --user SERVICE_USER --identity PATH
 
 ## 模型与人脸模板
 
+日常登记由住户在个人资料中申请。管理员核实身份后，在管理后台选择住户和门，开始现场采集。旧版升级时先核对设备上的模板归属，再由管理员确认导入。系统分别保存模板版本与该门的通行权，撤权后保留历史通行记录。
+
 检测模型使用固定来源与摘要校验；运行服务不自动下载模型：
 
 ```sh
@@ -113,7 +115,7 @@ python apps/device/manage_templates.py --directory deploy/device/templates list
 python apps/device/manage_templates.py --directory deploy/device/templates remove --username alice
 ```
 
-每张图像只能有一张脸。模板须为 128 维有限非零向量，禁止 pickle；替换需显式 `--replace`。更新后重启设备或调用受签名保护的模板刷新接口。删除人脸模板不能代替后端撤权。缺少模板时保持就绪失败，不安装虚构数据。
+每张图像只能有一张脸。模板须为 128 维有限非零向量，替换需显式 `--replace`。更新后重启设备或调用受签名保护的模板刷新接口。门的通行授权在后台单独撤销。模型校验通过且模板为空时，设备进入首次登记就绪状态。模板目录需允许设备服务账户读写；USB 容器使用 UID 10001。
 
 ## 设备容器
 
@@ -146,6 +148,6 @@ docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python 
 docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python /app/backup.py restore /backups/release.zip --data /backups/restore-check
 ```
 
-升级使用 `python manage.py stack up --build` 重新构建镜像，数据库初始化任务成功后启动业务服务。回滚需要与旧版代码匹配的数据和密钥。不要删除在线数据卷来解决升级问题。
+升级使用 `python manage.py stack up --build` 重新构建镜像，数据库初始化任务成功后启动业务服务。角色工作区迁移会终止旧登录和待完成的网页开锁授权，停用此前由住户签发的访客凭证。部署匹配版本的 Pi 服务后，核对模板并使用独立住户账号测试。回滚时恢复同一备份时间点的 API、Pi 服务、模拟器、各自数据和密钥。
 
 验收、依赖安装和源码发布统一使用[开发指南](../docs/development.md)中的命令。硬件测试与软件夹具分开记录，模拟执行不代表实体锁动作。

@@ -4,44 +4,26 @@ The device fixture supplies synthetic recognition and receipts explicitly for
 protocol testing. No camera, actuator, external host or real SMTP is contacted.
 """
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import importlib.util
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import pyotp
 import requests
-from flask import Flask, jsonify, request
-from werkzeug.serving import make_server, WSGIRequestHandler
+from flask import Flask, Response, jsonify
+from loopback import serve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app, db
+from app.models import FaceEnrollment
 from smartlock_protocol.v2 import SecureResponse
 from smartlock_protocol.v3 import Client as Spake2Client, Envelope as SecureEnvelope
 import time
-
-
-class QuietHandler(WSGIRequestHandler):
-    def log_request(self, code="-", size="-"):
-        pass
-
-
-@contextmanager
-def serve(app):
-    server = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def http(method, url, **kwargs):
@@ -94,25 +76,27 @@ class HTTPDeliveryTests(unittest.TestCase):
         )
         guard.register_command_guard(device, SimpleNamespace(device_password=self.device_password))
 
-        @device.post("/auth_challenge")
-        def challenge():
-            body = request.get_json()
-            packet = SecureEnvelope.seal(
-                self.device_session,
-                {
-                    "device_id": "http_door",
-                    "request_id": body["request_id"],
-                    "session_nonce": body["nonce"],
-                    "face_user_id": "alice",
-                    "similarity_score": 0.99,
-                    "liveness_score": 0.99,  # Simulated evidence; this fixture does not validate PAD accuracy.
+        self.frame_at = time.time()
+
+        @device.post("/entry/preview")
+        def preview():
+            return Response(
+                b"\xff\xd8\xff\xd9",
+                mimetype="image/jpeg",
+                headers={
+                    "X-Captured-At": str(self.frame_at),
+                    "X-Frame-Sequence": "1",
                 },
-                endpoint="/api/mfa/open-door/face-result",
             )
-            response = self.api("POST", "/api/mfa/open-door/face-result", json=packet)
+
+        @device.post("/entry/status")
+        def status():
             return jsonify(
-                status="success" if response.ok else "error", backend_reply=response.json()
-            ), response.status_code
+                stage="waiting",
+                reported_status="LOCKED",
+                execution_mode="SIMULATED",
+                observed_at=time.time(),
+            )
 
         device_url = self.stack.enter_context(serve(device))
         self.device_url = device_url
@@ -153,15 +137,17 @@ class HTTPDeliveryTests(unittest.TestCase):
             200,
         )
         self.user_headers = self.login("alice", "fixture-user-password")
-        self.assertEqual(
-            self.api(
-                "POST",
-                "/api/mfa/bind/device",
-                headers=self.user_headers,
-                json={"device_id": "http_door"},
-            ).status_code,
-            200,
-        )
+        self.revision = "e" * 64
+        with self.app.app_context():
+            db.session.add(
+                FaceEnrollment(
+                    user_id=self.user_id,
+                    device_id="http_door",
+                    status="completed",
+                    revision=self.revision,
+                )
+            )
+            db.session.commit()
         client = Spake2Client("http_door", self.device_password)
         state, message = client.begin()
         reply = self.api("POST", "/api/security/spake2/start", json=message)
@@ -191,6 +177,8 @@ class HTTPDeliveryTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()
+        if data.get("authenticated"):
+            return {"Authorization": "Bearer " + data["access_token"]}
         if not data["totp_bound"]:
             self.secrets[username] = data["secret"]
             self.assertTrue(data["qr_image"].startswith("data:image/png;base64,"))
@@ -203,34 +191,33 @@ class HTTPDeliveryTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return {"Authorization": "Bearer " + response.json()["access_token"]}
 
-    def test_registered_user_to_signed_challenge_and_execution_receipt(self):
+    def device_message(self, path, data):
+        packet = SecureEnvelope.seal(
+            self.device_session, {"device_id": "http_door", **data}, endpoint=path
+        )
+        reply = self.api("POST", path, json=packet)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return SecureResponse.verify(self.device_session, packet["header"], path, reply.json())
+
+    def enter(self, attempt_id):
+        challenge = self.device_message("/api/device/entry/challenge", {"attempt_id": attempt_id})
+        result = {
+            "attempt_id": attempt_id,
+            "nonce": challenge["nonce"],
+            "username": "alice",
+            "revision": self.revision,
+            "similarity": 0.99,
+            "liveness": 0.99,
+        }
+        outcome = self.device_message("/api/device/entry/result", result)
+        self.assertEqual(self.device_message("/api/device/entry/result", result), outcome)
+        return outcome
+
+    def test_device_entry_to_simulated_bolt_and_revocation(self):
         self.assertEqual(self.api("GET", "/health/ready").status_code, 200)
-        self.assertEqual(
-            http("POST", self.device_url + "/auth_challenge", json={}).status_code, 401
-        )
-        response = self.api(
-            "POST",
-            "/api/mfa/open-door/request",
-            headers=self.user_headers,
-            json={"device_id": "http_door"},
-        )
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertTrue(response.json()["requires_totp"])
-        response = self.api(
-            "POST",
-            "/api/mfa/open-door/confirm",
-            headers=self.user_headers,
-            json={
-                # Login consumed the current step; use the next permitted step in this isolated fixture.
-                "request_id": response.json()["request_id"],
-                "totp_code": pyotp.TOTP(self.secrets["alice"]).at(time.time() + 30),
-            },
-        )
-        self.assertEqual(response.status_code, 200, response.text)
-        credential = response.json()
-        response = self.api("POST", "/api/lock/unlock-token/verify", json=credential)
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(response.json()["hardware_confirmed"])
+        outcome = self.enter("1" * 32)
+        self.assertEqual(outcome["status"], "pending")
+        command_id = outcome["command_id"]
         spec = importlib.util.spec_from_file_location(
             "http_executor", Path(__file__).resolve().parents[3] / "apps/device/command_executor.py"
         )
@@ -273,41 +260,69 @@ class HTTPDeliveryTests(unittest.TestCase):
                 reply.raise_for_status()
                 return reply.json()
 
+        sim_spec = importlib.util.spec_from_file_location(
+            "http_bolt", Path(__file__).resolve().parents[3] / "apps/lock_sim/state.py"
+        )
+        sim_module = importlib.util.module_from_spec(sim_spec)
+        sim_spec.loader.exec_module(sim_module)
+        instant = time.time()
+        bolt = sim_module.StateStore(self.directory / "bolt.db", clock=lambda: instant)
+
         class SoftwareActuator:
             execution_mode = "SIMULATED"
-            state = "LOCKED"
-            calls = 0
 
-            def set_state(self, target):
-                self.state = target
-                self.calls += 1
+            def execute_command(self, command):
+                return bolt.execute(command)
 
             def read_state(self):
-                return self.state
+                return bolt.read()["reported_status"]
 
-        actuator = SoftwareActuator()
         executor = executor_module.CommandExecutor(
-            HTTPTransport(), actuator, self.directory / "executions.db"
+            HTTPTransport(), SoftwareActuator(), self.directory / "executions.db"
         )
         executor.run_once()
         executor.run_once()
-        self.assertEqual(actuator.calls, 1)
-        outcome = self.api("POST", "/api/lock/command-status", json=credential).json()
-        self.assertEqual(outcome["status"], "executed")
-        self.assertFalse(outcome["hardware_confirmed"])
-        self.assertTrue(outcome["execution_confirmed"])
-        self.assertTrue(outcome["simulation_confirmed"])
+        self.assertEqual(bolt.read()["command_count"], 1)
+        self.assertEqual(bolt.read()["reported_status"], "UNLOCKED")
+        history = self.api("GET", "/api/resident/entries", headers=self.user_headers).json()[
+            "items"
+        ]
+        self.assertEqual((history[0]["command_id"], history[0]["status"]), (command_id, "executed"))
+        instant += 5
+        self.assertEqual(bolt.read()["reported_status"], "LOCKED")
+        path = f"/api/admin/users/{self.user_id}/devices/http_door"
         self.assertEqual(
-            self.api("POST", "/api/lock/unlock-token/verify", json=credential).status_code, 401
+            self.api("PUT", path, headers=self.admin_headers, json={"granted": False}).status_code,
+            200,
+        )
+        self.assertEqual(self.enter("2" * 32)["status"], "denied")
+        executor.run_once()
+        self.assertEqual(bolt.read()["command_count"], 2)
+
+    def test_live_demo_requires_admin_and_fresh_signed_device_reads(self):
+        path = "/api/admin/devices/http_door"
+        self.frame_at = time.time()
+        self.assertEqual(http("POST", self.device_url + "/entry/preview", json={}).status_code, 401)
+        self.assertEqual(
+            self.api("GET", path + "/preview", headers=self.user_headers).status_code, 403
+        )
+        preview = self.api("GET", path + "/preview", headers=self.admin_headers)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.headers["Cache-Control"], "no-store")
+        observation = self.api("GET", path + "/demo", headers=self.admin_headers)
+        self.assertEqual(observation.json()["reported_status"], "LOCKED")
+        self.frame_at -= 60
+        self.assertEqual(
+            self.api("GET", path + "/preview", headers=self.admin_headers).status_code, 503
         )
 
-    def test_web_grant_revocation_reaches_guest_command(self):
-        response = self.api(
-            "POST",
-            "/api/mfa/guest/create",
-            headers=self.user_headers,
-            json={"device_id": "http_door", "guest_name": "fixture visitor"},
+    def test_admin_can_issue_and_revoke_pending_guest_command(self):
+        issue = {"device_id": "http_door", "guest_name": "fixture visitor"}
+        path = "/api/mfa/guest/create"
+        self.assertEqual(
+            self.api("POST", path, headers=self.user_headers, json=issue).status_code, 403
         )
+        response = self.api("POST", path, headers=self.admin_headers, json=issue)
         self.assertEqual(response.status_code, 200, response.text)
         credential = self.api(
             "POST", "/api/mfa/guest/verify", json={"pass_code": response.json()["pass_code"]}
@@ -315,19 +330,12 @@ class HTTPDeliveryTests(unittest.TestCase):
         self.assertEqual(
             self.api("POST", "/api/lock/unlock-token/verify", json=credential).status_code, 200
         )
-        path = f"/api/admin/users/{self.user_id}/devices/http_door"
+        issued = self.api("GET", "/api/mfa/guest/list", headers=self.admin_headers).json()[0]
+        path = f"/api/mfa/guest/revoke/{issued['id']}"
         self.assertEqual(
-            self.api("PUT", path, headers=self.user_headers, json={"granted": False}).status_code,
-            403,
-        )
-        self.assertEqual(
-            self.api("PUT", path, headers=self.admin_headers, json={"granted": False}).status_code,
-            200,
+            self.api("POST", path, headers=self.admin_headers, json={}).status_code, 200
         )
         self.assertEqual(
             self.api("POST", "/api/lock/command-status", json=credential).json()["status"],
             "revoked",
-        )
-        self.assertEqual(
-            self.api("GET", "/api/device/status", headers=self.user_headers).json(), []
         )

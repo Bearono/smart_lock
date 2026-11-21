@@ -10,11 +10,6 @@ export interface Device {
   battery: number | null
   last_update: string | null
 }
-export interface Snapshot {
-  snapshot: string | null
-  received_at: string | null
-  captured_at: null
-}
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('服务返回了无效数据')
@@ -62,10 +57,4 @@ export function parseDevice(value: unknown): Device {
 export function parseDevices(value: unknown): Device[] {
   if (!Array.isArray(value)) throw new Error('设备列表格式不正确')
   return value.map(parseDevice)
-}
-export function parseSnapshot(value: unknown): Snapshot {
-  const item = object(value),
-    path = nullableString(item.snapshot)
-  if (path && !/^\/api\/media\/[a-f0-9]{32}\.jpg$/.test(path)) throw new Error('快照路径不正确')
-  return { snapshot: path, received_at: nullableString(item.received_at), captured_at: null }
 }

@@ -65,6 +65,7 @@ TREES = {
     "packages/smartlock_protocol/smartlock_protocol": {".py"},
     "apps/device/tests": {".py"},
     "apps/lock_sim": {".py"},
+    "apps/lock_sim/static": {".html", ".css", ".js", ".svg"},
     "apps/web/tests": {".cjs"},
     "docs": {".md", ".mmd"},
     ".github": {".yml", ".yaml", ".md"},

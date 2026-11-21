@@ -19,16 +19,13 @@ from flask_jwt_extended import create_access_token
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app, db, bcrypt
 from app.models import (
-    AuthSession,
     Device,
     DeviceGrant,
-    FaceRecognitionLog,
     GuestPass,
     MFACredential,
     UnlockToken,
     User,
 )
-from app.face_challenges import DeviceUnavailable
 from smartlock_protocol.v2 import SecureEnvelope, Spake2Client
 
 
@@ -53,6 +50,7 @@ class AuthFlowTests(unittest.TestCase):
         with self.app.app_context():
             user = User(
                 username="alice",
+                role="admin",
                 status="approved",
                 password_hash=bcrypt.generate_password_hash("password").decode(),
             )
@@ -78,24 +76,28 @@ class AuthFlowTests(unittest.TestCase):
                         is_active=True,
                     )
                 )
+                from app.security_store import _cipher
+                from app.models import DeviceProvisioning
+
+                db.session.add(
+                    DeviceProvisioning(
+                        device_id=device_id,
+                        service_url="https://camera.invalid",
+                        enabled=True,
+                        encrypted_password=_cipher().encrypt(b"ChangeMe-Spake2-Device-Password"),
+                    )
+                )
                 db.session.add(Device(device_id=device_id))
             db.session.commit()
             self.headers = {
                 "Authorization": "Bearer "
-                + create_access_token(identity="alice", additional_claims={"mfa": True})
+                + create_access_token(
+                    identity="alice",
+                    additional_claims={"assurance": "password_totp", "auth_version": 0},
+                )
             }
-        self.dispatch = patch(
-            "app.routes.mfa.door.dispatch_face_challenge", side_effect=DeviceUnavailable("offline")
-        )
-        self.dispatch.start()
-        self.policy = patch(
-            "app.routes.mfa.door.evaluate_mfa_policy", return_value=["device", "face"]
-        )
-        self.policy.start()
 
     def tearDown(self):
-        self.policy.stop()
-        self.dispatch.stop()
         with self.app.app_context():
             db.session.remove()
             db.engine.dispose()
@@ -136,22 +138,18 @@ class AuthFlowTests(unittest.TestCase):
             201,
         )
 
-    def test_authentication_lockout_queues_one_alarm_per_episode(self):
-        from app.door_auth import record_failure
-        from app.models import AlarmLog, AlarmDelivery
-
+    def test_operator_can_clear_an_existing_authentication_lockout(self):
         with self.app.app_context():
-            for _ in range(7):
-                record_failure(self.uid, "door_a")
-                db.session.commit()
-            alarm = AlarmLog.query.one()
-            self.assertEqual(alarm.alarm_type, "AUTH_LOCKOUT")
-            self.assertIn("alice", alarm.message)
-            self.assertIn("door_a", alarm.message)
-            self.assertEqual(AlarmDelivery.query.count(), 1)
-            self.assertEqual(AlarmDelivery.query.one().status, "disabled")
-            other = MFACredential.query.filter_by(user_id=self.uid, device_id="door_b").one()
-            self.assertFalse(other.is_locked)
+            credential = MFACredential.query.filter_by(user_id=self.uid, device_id="door_a").one()
+            credential.is_locked = True
+            credential.failed_attempts = 5
+            db.session.commit()
+        result = self.post("/api/mfa/admin/device/unlock", {"target_username": "alice"})
+        self.assertEqual(result.status_code, 200)
+        with self.app.app_context():
+            credential = MFACredential.query.filter_by(user_id=self.uid, device_id="door_a").one()
+            self.assertFalse(credential.is_locked)
+            self.assertEqual(credential.failed_attempts, 0)
 
     def test_historical_pending_secret_cannot_replace_active_authenticator(self):
         with self.app.app_context():
@@ -218,11 +216,6 @@ class AuthFlowTests(unittest.TestCase):
             200,
         )
 
-    def challenge(self, device="door_a"):
-        response = self.post("/api/mfa/open-door/request", {"device_id": device})
-        self.assertEqual(response.status_code, 200, response.json)
-        return response.json
-
     def packet(self, challenge, *, device="door_a", nonce=None, user="alice", score=0.95, **extra):
         spake = Spake2Client(device, "ChangeMe-Spake2-Device-Password")
         state, message = spake.begin()
@@ -241,54 +234,11 @@ class AuthFlowTests(unittest.TestCase):
             ),
         )
 
-    def verified(self):
-        challenge = self.challenge()
-        response = self.post("/api/mfa/open-door/face-result", self.packet(challenge), False)
-        self.assertEqual(response.status_code, 200, response.json)
-        return challenge
-
-    def test_required_pad_rejects_missing_and_low_score_and_audits(self):
-        from app.models import FaceRecognitionLog
-
-        self.app.config["FACE_PAD_REQUIRED"] = True
-        for value in (None, 0.1):
-            challenge = self.challenge()
-            packet = self.packet(challenge, liveness_score=value)
-            result = self.post("/api/mfa/open-door/face-result", packet, False)
-            self.assertEqual(result.status_code, 401, result.json)
-            with self.app.app_context():
-                log = FaceRecognitionLog.query.filter_by(request_id=challenge["request_id"]).one()
-                self.assertFalse(log.passed)
-                self.assertEqual(log.failure_reason, "face_presentation_check_failed")
-                self.assertEqual(log.liveness_score, value)
-        challenge = self.challenge()
-        self.assertEqual(
-            self.post(
-                "/api/mfa/open-door/face-result", self.packet(challenge, liveness_score=0.9), False
-            ).status_code,
-            200,
-        )
-
-    def test_pad_malformed_score_cannot_verify_face(self):
-        self.app.config["FACE_PAD_REQUIRED"] = True
-        challenge = self.challenge()
-        for value in (True, "0.99", -1, 2):
-            result = self.post(
-                "/api/mfa/open-door/face-result",
-                self.packet(challenge, liveness_score=value),
-                False,
-            )
-            self.assertEqual(result.status_code, 400)
-        with self.app.app_context():
-            self.assertFalse(
-                AuthSession.query.filter_by(request_id=challenge["request_id"]).one().face_verified
-            )
-
     def issued(self):
-        challenge = self.verified()
-        response = self.post("/api/mfa/open-door/confirm", {"request_id": challenge["request_id"]})
-        self.assertEqual(response.status_code, 200, response.json)
-        return response.json
+        created = self.post("/api/mfa/guest/create", {"device_id": "door_a"})
+        return self.post(
+            "/api/mfa/guest/verify", {"pass_code": created.json["pass_code"]}, False
+        ).json
 
     def concurrent(self, path, body, authenticated=True):
         barrier = Barrier(2)
@@ -301,20 +251,6 @@ class AuthFlowTests(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             return list(pool.map(lambda _: submit(), range(2)))
-
-    def test_unbind_rebind_does_not_revive_accepted_command(self):
-        credential = self.issued()
-        accepted = self.post("/api/lock/unlock-token/verify", credential, False)
-        self.assertEqual(accepted.status_code, 200)
-        self.assertEqual(
-            self.post("/api/mfa/unbind/device", {"device_id": "door_a"}).status_code, 200
-        )
-        self.assertEqual(
-            self.post("/api/mfa/bind/device", {"device_id": "door_a"}).status_code, 200
-        )
-        result = self.post("/api/lock/command-status", credential, False)
-        self.assertEqual(result.json["status"], "revoked")
-        self.assertFalse(result.json["hardware_confirmed"])
 
     def test_guest_revocation_reaches_already_accepted_command(self):
         created = self.post(
@@ -350,61 +286,9 @@ class AuthFlowTests(unittest.TestCase):
             self.post("/api/lock/unlock-token/verify", credential, False).status_code, 401
         )
 
-    def test_account_reapproval_does_not_restore_old_login(self):
-        with self.app.app_context():
-            operator = User(
-                username="operator", role="admin", status="approved", password_hash="unused"
-            )
-            db.session.add(operator)
-            db.session.flush()
-            db.session.add(
-                MFACredential(
-                    user_id=operator.id,
-                    credential_type="totp",
-                    credential_data=pyotp.random_base32(),
-                    is_active=True,
-                )
-            )
-            db.session.commit()
-            headers = {
-                "Authorization": "Bearer "
-                + create_access_token(identity="operator", additional_claims={"mfa": True})
-            }
-        pre = self.post("/api/login/pre", {"username": "alice", "password": "password"}, False).json
-        for operation in ("reject", "approve"):
-            self.assertEqual(
-                self.client.post(
-                    f"/api/admin/users/{self.uid}/{operation}", headers=headers
-                ).status_code,
-                200,
-            )
-        self.assertEqual(self.client.get("/api/mfa/status", headers=self.headers).status_code, 401)
-        result = self.post(
-            "/api/login/mfa/verify",
-            {"pre_token": pre["pre_token"], "code": pyotp.TOTP(self.secret).now()},
-            False,
-        )
-        self.assertEqual(result.status_code, 401)
-        pre = self.post("/api/login/pre", {"username": "alice", "password": "password"}, False).json
-        login = self.post(
-            "/api/login/mfa/verify",
-            {"pre_token": pre["pre_token"], "code": pyotp.TOTP(self.secret).now()},
-            False,
-        )
-        self.assertEqual(login.status_code, 200)
-        self.assertEqual(
-            self.client.get(
-                "/api/mfa/status", headers={"Authorization": "Bearer " + login.json["access_token"]}
-            ).status_code,
-            200,
-        )
-
     def test_malformed_fields_and_device_credential_cannot_enter_totp_verification(self):
         for path, body in (
-            ("/api/mfa/unbind/device", {"device_id": []}),
-            ("/api/mfa/open-door/confirm", {"request_id": {}}),
             ("/api/mfa/guest/create", {"device_id": "door_a", "guest_name": []}),
-            ("/api/mfa/bind/device", {"device_id": "door_a", "device_pubkey": {}}),
             ("/api/mfa/verify/totp", {"code": [], "credential_id": {}}),
         ):
             with self.subTest(path=path):
@@ -467,7 +351,7 @@ class AuthFlowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/mfa/status", headers=self.headers).status_code, 401)
         with self.app.app_context():
             user = db.session.get(User, self.uid)
-            self.assertEqual((user.status, user.role), ("approved", "user"))
+            self.assertEqual((user.status, user.role), ("approved", "admin"))
             credential = MFACredential.query.filter_by(
                 user_id=self.uid, credential_type="totp"
             ).one()
@@ -520,7 +404,7 @@ class AuthFlowTests(unittest.TestCase):
             db.session.get(User, self.uid).status = "rejected"
             db.session.commit()
         self.assertEqual(
-            self.post("/api/mfa/open-door/request", {"device_id": "door_a"}).status_code, 401
+            self.client.get("/api/account/session", headers=self.headers).status_code, 401
         )
 
     def test_legacy_jwt_and_direct_unlock_rejected(self):
@@ -534,140 +418,12 @@ class AuthFlowTests(unittest.TestCase):
         )
         self.assertEqual(
             self.post("/api/lock/control", {"action": "UNLOCK", "device_id": "door_a"}).status_code,
-            403,
+            404,
         )
         self.assertEqual(
             self.post("/api/lock/control", {"action": "LOCK", "device_id": "unknown"}).status_code,
-            403,
+            404,
         )
-
-    def test_development_dispatch_requires_real_encrypted_result(self):
-        challenge = self.challenge()
-        self.assertEqual(challenge["device_dispatch"]["status"], "pending")
-        self.assertEqual(
-            self.post(
-                "/api/mfa/open-door/confirm", {"request_id": challenge["request_id"]}
-            ).status_code,
-            401,
-        )
-        self.assertEqual(
-            self.post("/api/mfa/open-door/face-result", challenge, False).status_code, 401
-        )
-
-    def test_production_dispatch_and_device_rejection_fail_closed(self):
-        self.app.config["DEVICE_DISPATCH_REQUIRED"] = True
-        self.assertEqual(
-            self.post("/api/mfa/open-door/request", {"device_id": "door_a"}).status_code, 502
-        )
-        self.app.config["DEVICE_DISPATCH_REQUIRED"] = False
-        with patch(
-            "app.routes.mfa.door.dispatch_face_challenge", side_effect=RuntimeError("face rejected")
-        ):
-            self.assertEqual(
-                self.post("/api/mfa/open-door/request", {"device_id": "door_a"}).status_code, 502
-            )
-
-    def test_callback_rejection_preserves_one_evidence_record_and_snapshot(self):
-        from app.door_auth import record_failure
-
-        def reject(device_id, request_id, nonce):
-            session = AuthSession.query.filter_by(request_id=request_id).one()
-            session.status = "failed"
-            db.session.add(
-                FaceRecognitionLog(
-                    request_id=request_id,
-                    device_id=device_id,
-                    expected_username="alice",
-                    face_user_id=None,
-                    similarity_score=0,
-                    liveness_score=0,
-                    passed=False,
-                    failure_reason="face_user_or_score_mismatch",
-                    snapshot_path="/api/media/" + "a" * 32 + ".jpg",
-                )
-            )
-            record_failure(self.uid, device_id)
-            db.session.commit()
-            raise RuntimeError("Device returned HTTP 401: Face verification failed")
-
-        with patch("app.routes.mfa.door.dispatch_face_challenge", side_effect=reject):
-            response = self.post("/api/mfa/open-door/request", {"device_id": "door_a"})
-        self.assertEqual(response.status_code, 401, response.json)
-        self.assertEqual(response.json["code"], "FACE_VERIFICATION_FAILED")
-        self.assertEqual(response.json["reason"], "face_not_identified")
-        self.assertEqual(response.json["snapshot"], "/api/media/" + "a" * 32 + ".jpg")
-        with self.app.app_context():
-            self.assertEqual(FaceRecognitionLog.query.count(), 1)
-            self.assertEqual(AuthSession.query.one().status, "failed")
-            self.assertFalse(AuthSession.query.one().face_verified)
-            self.assertEqual(UnlockToken.query.count(), 0)
-            self.assertEqual(
-                MFACredential.query.filter_by(user_id=self.uid, device_id="door_a")
-                .one()
-                .failed_attempts,
-                1,
-            )
-
-    def test_face_nonce_device_and_mac_validation(self):
-        challenge = self.challenge()
-        packet = self.packet(challenge, device="door_b")
-        self.assertEqual(
-            self.post("/api/mfa/open-door/face-result", packet, False).status_code, 403
-        )
-        packet = self.packet(challenge)
-        packet["mac"] = "AAAA"
-        self.assertEqual(
-            self.post("/api/mfa/open-door/face-result", packet, False).status_code, 400
-        )
-        response = self.post(
-            "/api/mfa/open-door/face-result", self.packet(challenge, nonce="wrong"), False
-        )
-        self.assertEqual(response.status_code, 401, response.json)
-        with self.app.app_context():
-            self.assertEqual(
-                AuthSession.query.filter_by(request_id=challenge["request_id"]).one().status,
-                "failed",
-            )
-
-    def test_replayed_face_packet_and_expired_session(self):
-        challenge = self.challenge()
-        packet = self.packet(challenge)
-        self.assertEqual(
-            self.post("/api/mfa/open-door/face-result", packet, False).status_code, 200
-        )
-        self.assertEqual(
-            self.post("/api/mfa/open-door/face-result", packet, False).status_code, 400
-        )
-        with self.app.app_context():
-            AuthSession.query.filter_by(request_id=challenge["request_id"]).one().expires_at = (
-                datetime.now() - timedelta(seconds=1)
-            )
-            db.session.commit()
-        self.assertEqual(
-            self.post(
-                "/api/mfa/open-door/confirm", {"request_id": challenge["request_id"]}
-            ).status_code,
-            410,
-        )
-        other = self.challenge()
-        with self.app.app_context():
-            AuthSession.query.filter_by(request_id=other["request_id"]).one().expires_at = (
-                datetime.now() - timedelta(seconds=1)
-            )
-            db.session.commit()
-        self.assertEqual(
-            self.post("/api/mfa/open-door/face-result", self.packet(other), False).status_code, 410
-        )
-
-    def test_confirm_concurrency_issues_only_one_token(self):
-        challenge = self.verified()
-        results = self.concurrent(
-            "/api/mfa/open-door/confirm", {"request_id": challenge["request_id"]}
-        )
-        self.assertEqual(sum(status == 200 for status, _ in results), 1, results)
-        with self.app.app_context():
-            self.assertEqual(UnlockToken.query.count(), 1)
-            self.assertEqual(Device.query.filter_by(device_id="door_a").one().status, "LOCKED")
 
     def test_token_device_expiry_and_concurrent_consumption(self):
         credential = self.issued()
@@ -690,67 +446,13 @@ class AuthFlowTests(unittest.TestCase):
             db.session.commit()
         self.assertEqual(self.post("/api/lock/unlock-token/verify", other, False).status_code, 401)
 
-    def test_five_failures_lock_only_target_and_rebinding_does_not_reset(self):
-        for _ in range(5):
-            challenge = self.challenge("door_b")
-            self.assertEqual(
-                self.post(
-                    "/api/mfa/open-door/face-result",
-                    self.packet(challenge, device="door_b", user="someone_else"),
-                    False,
-                ).status_code,
-                401,
-            )
-        self.assertEqual(
-            self.post("/api/mfa/open-door/request", {"device_id": "door_b"}).status_code, 423
-        )
-        self.post("/api/mfa/unbind/device", {"device_id": "door_b"})
-        self.post("/api/mfa/bind/device", {"device_id": "door_b"})
-        self.assertEqual(
-            self.post("/api/mfa/open-door/request", {"device_id": "door_b"}).status_code, 423
-        )
-        self.challenge("door_a")
-
-    def test_unbinding_revokes_issued_token(self):
-        credential = self.issued()
-        self.post("/api/mfa/unbind/device", {"device_id": "door_a"})
-        self.assertNotEqual(
-            self.post("/api/lock/unlock-token/verify", credential, False).status_code, 200
-        )
-        self.post("/api/mfa/bind/device", {"device_id": "door_a"})
-        self.assertNotEqual(
-            self.post("/api/lock/unlock-token/verify", credential, False).status_code, 200
-        )
-
-    def test_legacy_duplicate_bindings_do_not_hide_lockout(self):
-        with self.app.app_context():
-            db.session.add(
-                MFACredential(
-                    user_id=self.uid,
-                    credential_type="device",
-                    device_id="door_a",
-                    credential_data="",
-                    is_active=True,
-                    is_locked=True,
-                )
-            )
-            db.session.commit()
-        self.assertEqual(
-            self.post("/api/mfa/open-door/request", {"device_id": "door_a"}).status_code, 423
-        )
-        self.post("/api/mfa/unbind/device", {"device_id": "door_a"})
-        self.post("/api/mfa/bind/device", {"device_id": "door_a"})
-        self.assertEqual(
-            self.post("/api/mfa/open-door/request", {"device_id": "door_a"}).status_code, 423
-        )
-
     def test_heartbeat_cannot_bypass_unlock_authorization(self):
         response = self.client.get("/api/device/status?device_id=door_a", headers=self.headers)
         self.assertFalse(response.json["is_online"])
         body = {"device_id": "door_a", "lock_status": "UNLOCKED"}
         self.assertEqual(self.post("/api/device/heartbeat", body, False).status_code, 401)
         self.assertEqual(self.post("/api/lock/sync", body, False).status_code, 401)
-        challenge = self.challenge()
+        challenge = {"request_id": "heartbeat", "nonce": "unused"}
         packet = self.packet(challenge, lock_status="UNLOCKED")
         response = self.post("/api/device/heartbeat", packet, False)
         self.assertEqual(response.status_code, 200, response.json)
@@ -758,7 +460,7 @@ class AuthFlowTests(unittest.TestCase):
         self.assertEqual(response.json["device"]["status"], "LOCKED")
 
     def test_actuator_health_is_authenticated_and_does_not_imply_lock_state(self):
-        challenge = self.challenge()
+        challenge = {"request_id": "heartbeat", "nonce": "unused"}
         for actuator, lock_status, expected in (
             ("UNAVAILABLE", "UNKNOWN", 200),
             ("UNAVAILABLE", "UNLOCKED", 400),
@@ -795,16 +497,6 @@ class AuthFlowTests(unittest.TestCase):
         self.assertEqual(
             self.post("/api/lock/unlock-token/verify", credential, False).status_code, 200
         )
-
-    def test_night_policy_persists_until_confirmation(self):
-        with patch(
-            "app.routes.mfa.door.evaluate_mfa_policy", return_value=["device", "face", "totp"]
-        ):
-            challenge = self.verified()
-        body = {"request_id": challenge["request_id"]}
-        self.assertEqual(self.post("/api/mfa/open-door/confirm", body).status_code, 400)
-        body["totp_code"] = pyotp.TOTP(self.secret).now()
-        self.assertEqual(self.post("/api/mfa/open-door/confirm", body).status_code, 200)
 
     def test_guest_lifecycle_history_has_device_context_without_secret(self):
         from app.models import AccessLog

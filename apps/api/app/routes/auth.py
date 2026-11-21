@@ -1,4 +1,4 @@
-"""Password authentication only creates a challenge; TOTP completes login."""
+"""Resident password sessions and administrator two-factor sessions."""
 
 from datetime import datetime, timedelta
 import hashlib
@@ -64,15 +64,15 @@ def update_password():
     data = request.get_json() or {}
     password = text_field(data, "current_password", maximum=72)
     new_password = validate_password(data.get("new_password"))
-    code = totp_code(data)
     user = current_user()
     if not verify_password(user, password):
         return jsonify(msg="Current password is incorrect"), 401
-    credential = MFACredential.query.filter_by(
-        user_id=user.id, credential_type="totp", is_active=True
-    ).first()
-    if not credential or not consume_totp(credential, code):
-        return jsonify(msg="Invalid or already used TOTP code"), 401
+    if user.role == "admin":
+        credential = MFACredential.query.filter_by(
+            user_id=user.id, credential_type="totp", is_active=True
+        ).first()
+        if not credential or not consume_totp(credential, totp_code(data)):
+            return jsonify(msg="Invalid or already used TOTP code"), 401
     change_password(user, new_password, actor=user.username)
     db.session.commit()
     response = jsonify(msg="Password changed; sign in again", login_required=True)
@@ -123,6 +123,11 @@ def prelogin():
         return jsonify(msg="Invalid credentials"), 401
     if user.status != "approved":
         return jsonify(msg="Account requires admin approval", status=user.status), 403
+    if user.role == "user":
+        db.session.commit()
+        return login_response(user, "password")
+    if user.role != "admin":
+        return jsonify(msg="Unknown account role"), 403
     credential = MFACredential.query.filter_by(
         user_id=user.id, credential_type="totp", is_active=True
     ).first()
@@ -194,7 +199,13 @@ def _complete_login(binding):
         return jsonify(msg="Invalid or expired pre_token", restart_login=True), 401
     user = db.session.get(User, challenge.user_id)
     credential = db.session.get(MFACredential, challenge.credential_id)
-    if not user or user.status != "approved" or not credential or credential.is_active == binding:
+    if (
+        not user
+        or user.role != "admin"
+        or user.status != "approved"
+        or not credential
+        or credential.is_active == binding
+    ):
         db.session.commit()
         return jsonify(msg="Login state changed; restart login", restart_login=True), 401
     if not consume_totp(credential, code):
@@ -217,15 +228,21 @@ def _complete_login(binding):
                 restart_login=True,
             ), 409
     db.session.commit()
+    return login_response(user, "password_totp")
+
+
+def login_response(user, assurance):
     token = create_access_token(
-        identity=user.username, additional_claims={"mfa": True, "auth_version": user.auth_version}
+        identity=user.username,
+        additional_claims={"assurance": assurance, "auth_version": user.auth_version},
     )
+    result = dict(username=user.username, role=user.role, authenticated=True)
     if request.headers.get("X-SmartLock-Session") == "browser":
-        response = jsonify(username=user.username, role=user.role)
+        response = jsonify(result)
         set_access_cookies(response, token)
         return response, 200
     # Explicit API clients retain bearer authentication; browsers never persist a token.
-    return jsonify(access_token=token, role=user.role), 200
+    return jsonify(access_token=token, **result), 200
 
 
 @auth_bp.route("/login/mfa/verify", methods=["POST"])

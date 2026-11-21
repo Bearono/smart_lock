@@ -1,3 +1,6 @@
+from contextlib import ExitStack
+from contextlib import closing
+import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sqlite3
@@ -10,8 +13,65 @@ from sqlalchemy import inspect
 
 
 class MigrationTests(unittest.TestCase):
-    def test_old_schema_is_upgraded_without_assigning_legacy_permissions(self):
+    def test_offline_backup_restores_precutover_roles_grants_and_history_byte_for_byte(self):
+        root = Path(__file__).resolve().parents[3]
+        spec = importlib.util.spec_from_file_location("cutover_backup", root / "deploy/backup.py")
+        backup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backup)
         with TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "before"
+            source.mkdir()
+            old = source / "smart_lock.db"
+            with closing(sqlite3.connect(old)) as con, con:
+                con.executescript("""
+                    CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT,password_hash TEXT,role TEXT,status TEXT);
+                    INSERT INTO users VALUES(1,'operator','unused','admin','approved'),(2,'resident','unused','user','approved');
+                    CREATE TABLE device_grants(user_id INTEGER,device_id TEXT,PRIMARY KEY(user_id,device_id));
+                    INSERT INTO device_grants VALUES(2,'entrance');
+                    CREATE TABLE access_logs(id INTEGER PRIMARY KEY,timestamp DATETIME,action TEXT,username TEXT);
+                    INSERT INTO access_logs VALUES(1,'2026-01-01 01:02:03','previous entry','resident');
+                    CREATE TABLE guest_passes(id INTEGER PRIMARY KEY,created_by INTEGER,pass_code TEXT,guest_name TEXT,valid_from DATETIME,valid_until DATETIME,max_uses INTEGER, used_count INTEGER,is_active BOOLEAN, created_at DATETIME);
+                    INSERT INTO guest_passes(id,created_by,pass_code,is_active) VALUES(1,1,'admin-fixture',1),(2,2,'resident-fixture',1);
+                """)
+            archive = work / "previous.zip"
+            backup.backup(source, archive)
+            upgraded = work / "upgraded"
+            backup.restore(archive, upgraded)
+            app = create_app(
+                {
+                    "TESTING": True,
+                    "SQLALCHEMY_DATABASE_URI": "sqlite:///"
+                    + (upgraded / "smart_lock.db").as_posix(),
+                }
+            )
+            with app.app_context():
+                db.session.remove()
+                db.engine.dispose()
+            with closing(sqlite3.connect(upgraded / "smart_lock.db")) as con:
+                self.assertEqual(
+                    con.execute("SELECT id,role FROM users ORDER BY id").fetchall(),
+                    [(1, "admin"), (2, "user")],
+                )
+                self.assertEqual(
+                    con.execute("SELECT * FROM device_grants").fetchall(), [(2, "entrance")]
+                )
+                self.assertEqual(
+                    con.execute("SELECT action FROM access_logs").fetchone(), ("previous entry",)
+                )
+                self.assertEqual(
+                    con.execute("SELECT is_active FROM guest_passes ORDER BY id").fetchall(),
+                    [(1,), (0,)],
+                )
+                self.assertEqual(
+                    con.execute("SELECT COUNT(*) FROM face_enrollments").fetchone(), (0,)
+                )
+            rollback = work / "rollback"
+            backup.restore(archive, rollback)
+            self.assertEqual((rollback / "smart_lock.db").read_bytes(), old.read_bytes())
+
+    def test_old_schema_is_upgraded_without_assigning_legacy_permissions(self):
+        with TemporaryDirectory() as directory, ExitStack() as cleanup:
             path = Path(directory) / "legacy.db"
             with sqlite3.connect(path) as connection:
                 # The new security fields did not exist in the prior schema.
@@ -38,6 +98,7 @@ class MigrationTests(unittest.TestCase):
             for _ in range(2):
                 app = create_app(config)
                 with app.app_context():
+                    cleanup.callback(db.engine.dispose)
                     inspector = inspect(db.engine)
                     for table in ("auth_sessions", "unlock_tokens", "guest_passes"):
                         self.assertIn(
@@ -45,12 +106,14 @@ class MigrationTests(unittest.TestCase):
                         )
                     from app.models import UnlockToken
 
-                    self.assertIsNone(db.session.get(UnlockToken, 1).device_id)
+                    token = db.session.get(UnlockToken, 1)
+                    self.assertIsNone(token.device_id)
+                    self.assertTrue(token.is_used)
                 result = app.test_client().post(
                     "/api/lock/unlock-token/verify",
                     json={"unlock_token": "legacy-token", "device_id": "door_01"},
                 )
-                self.assertEqual(result.status_code, 403, result.json)
+                self.assertEqual(result.status_code, 401, result.json)
                 with app.app_context():
                     db.session.remove()
                     db.engine.dispose()

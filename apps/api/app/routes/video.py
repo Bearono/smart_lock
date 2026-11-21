@@ -1,7 +1,7 @@
+from app.routes.admin import admin_required
 import requests
 from datetime import datetime
 from flask import Blueprint, jsonify, request, current_app, abort
-from flask_jwt_extended import jwt_required
 from app.extensions import db
 from app.models import MediaAsset, DeviceProvisioning, AccessLog
 from app.device_commands import signed_command
@@ -22,7 +22,7 @@ def snapshot_response(asset):
 
 
 @video_bp.route("/api/video/capture", methods=["POST"])
-@jwt_required()
+@admin_required
 def capture():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not validate_device_id(data.get("device_id")):
@@ -94,7 +94,7 @@ def video_feed():
 
 
 @video_bp.route("/api/video/latest")
-@jwt_required()
+@admin_required
 def latest():
     device_id = request.args.get("device_id", "")
     require_device(device_id)

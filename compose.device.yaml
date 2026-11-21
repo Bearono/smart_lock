@@ -21,7 +21,7 @@ services:
       - ./deploy/tls/ca.crt:/run/tls/ca.crt:ro
       - device_state:/data
       - ./deploy/device/models:/app/cv/models:ro
-      - ./deploy/device/templates:/app/cv/data/templates/templates:ro
+      - ./deploy/device/templates:/app/cv/data/templates/templates:rw
     devices: ['/dev/video0:/dev/video0']
     group_add: ['${VIDEO_GID:-44}']
     ports: ['${DEVICE_BIND_IP:-127.0.0.1}:5000:5000']

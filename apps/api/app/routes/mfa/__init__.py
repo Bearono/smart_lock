@@ -5,4 +5,4 @@ from flask import Blueprint
 mfa_bp = Blueprint("mfa", __name__)
 
 # Import once after creating the blueprint; each module owns one endpoint group.
-from . import credentials, bindings, door, guests  # noqa: E402,F401
+from . import credentials, bindings, guests  # noqa: E402,F401

@@ -22,7 +22,7 @@ async function run() {
       }
     })
     await page.goto(base)
-    const button = page.getByRole('button', { name: '继续验证', exact: true })
+    const button = page.getByRole('button', { name: '登录', exact: true })
     await button.waitFor()
     await page.waitForFunction(() =>
       document

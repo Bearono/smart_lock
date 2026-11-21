@@ -1,0 +1,69 @@
+"""One camera owner per worker. Frames are transient and readers never reopen the camera."""
+
+from dataclasses import dataclass
+from threading import Condition, Event, Thread
+import time
+
+
+@dataclass(frozen=True)
+class Frame:
+    sequence: int
+    captured_at: float
+    monotonic: float
+    image: object
+
+
+class CameraFeed:
+    def __init__(self, source, interval=0.2):
+        self.source = source
+        self.interval = interval
+        self._frame = None
+        self._sequence = 0
+        self._ready = Condition()
+        self._stop = Event()
+        self._thread = None
+
+    def _run(self):
+        while not self._stop.is_set():
+            image = self.source.capture_frame()
+            with self._ready:
+                self._sequence += 1
+                self._frame = (
+                    Frame(self._sequence, time.time(), time.monotonic(), image)
+                    if image is not None
+                    else None
+                )
+                self._ready.notify_all()
+            self._stop.wait(self.interval if image is not None else 1.0)
+
+    def latest(self):
+        with self._ready:
+            frame = self._frame
+            return frame if frame and time.monotonic() - frame.monotonic <= 2.0 else None
+
+    def next_after(self, sequence, timeout=3.0):
+        with self._ready:
+            self._ready.wait_for(lambda: self._sequence > sequence or self._stop.is_set(), timeout)
+            frame = self.latest()
+            return frame if frame and frame.sequence > sequence else None
+
+    def cursor(self):
+        with self._ready:
+            return self._sequence
+
+    def capture_frame(self):
+        frame = self.latest()
+        return frame.image if frame else None
+
+    def start(self):
+        if self._thread is None:
+            self._thread = Thread(target=self._run, name="device-camera", daemon=True)
+            self._thread.start()
+
+    def close(self):
+        self._stop.set()
+        with self._ready:
+            self._ready.notify_all()
+        if self._thread:
+            self._thread.join(timeout=self.source.capture_timeout + 1)
+        self.source.close()

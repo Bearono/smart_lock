@@ -103,6 +103,16 @@ def verify(endpoint, key_path, ca_path):
         post("/commands", command("LOCKED"))
     final = post("/state", {})
     assert final["reported_status"] == "LOCKED" and final["execution_mode"] == "SIMULATED"
+    before = final["command_count"]
+    assert post("/commands", command("UNLOCKED"))["reported_status"] == "UNLOCKED"
+    until = time.monotonic() + 9
+    while time.monotonic() < until:
+        final = post("/state", {})
+        if final["reported_status"] == "LOCKED":
+            break
+        time.sleep(0.25)
+    assert final["reported_status"] == "LOCKED" and final["command_count"] == before + 2
+    checks["automatic_relock_observed"] = True
     return {
         "passed": True,
         "architecture": health["architecture"],

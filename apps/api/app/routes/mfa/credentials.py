@@ -6,14 +6,15 @@ from app.extensions import db
 from app.authorization import revoke_access
 from app.validation import totp_code as validate_totp_code
 from app.models import MFACredential, User
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import get_jwt_identity
+from app.routes.admin import admin_required
 import pyotp
 from app.authenticators import pending_credential, activate_credential, lock_account, consume_totp
 from . import mfa_bp
 
 
 @mfa_bp.route("/mfa/bind/totp", methods=["POST"])
-@jwt_required()
+@admin_required
 def bind_totp():
     """绑定TOTP（生成密钥和二维码URI）"""
     username = get_jwt_identity()
@@ -51,7 +52,7 @@ def bind_totp():
 
 
 @mfa_bp.route("/mfa/verify/totp", methods=["POST"])
-@jwt_required()
+@admin_required
 def verify_totp():
     """验证TOTP码（用于绑定确认或开门认证）"""
     data = request.get_json() or {}
@@ -94,7 +95,7 @@ def verify_totp():
 
 
 @mfa_bp.route("/mfa/status", methods=["GET"])
-@jwt_required()
+@admin_required
 def mfa_status():
     username = get_jwt_identity()
     user = User.query.filter_by(username=username).first()
@@ -129,7 +130,7 @@ def mfa_status():
 
 
 @mfa_bp.route("/mfa/unbind/totp", methods=["POST"])
-@jwt_required()
+@admin_required
 def unbind_totp():
     code = validate_totp_code(request.get_json() or {})
     username = get_jwt_identity()

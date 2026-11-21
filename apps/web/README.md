@@ -1,14 +1,36 @@
-# Web 客户端
+# 安居 Web 客户端
 
-Vue 3、TypeScript 和 Vite 构建的响应式门锁界面。客户端使用同源 `/api`；开发代理连接 `127.0.0.1:8000`，部署通过 Nginx 转发。
+Vue 3、TypeScript 和 Vite 构建同源工作区。开发代理将 `/api` 转发到 `127.0.0.1:8000`，部署由 Nginx 提供网页与 HTTPS。
+
+| 入口          | 职责                                             |
+| ------------- | ------------------------------------------------ |
+| `/resident`   | 通行资格、本人记录、现场人脸登记申请和账户资料   |
+| `/admin`      | 待处理事项、住户与门的授权、设备、访客凭证和审计 |
+| `/admin/demo` | 实时预览、受信设备反馈、最近通行事件和全屏演示   |
+| `/guest`      | 限时凭证兑换、原命令结果查询                     |
+
+住户使用密码登录，管理员完成密码和动态验证码验证。后端核验每次访问的角色与数据归属。浏览器使用 HttpOnly 会话 Cookie，访客凭证仅保存在当前页面内存。
 
 ## 开发
 
-使用 Node.js 24，在本目录执行：
+在本目录使用 Node.js 24 安装锁定依赖并运行开发服务。
 
 ```sh
 npm ci
 npm run serve
+```
+
+`src/app` 负责路由和布局，`src/features` 按业务组织页面，`src/shared` 包含传输、资源生命周期、组件和玻璃材质。住户与管理员共用显示组件和登录入口，各自使用独立页面与接口。
+
+## 状态显示
+
+- 住户的设备授权和人脸登记分别展示。本人记录以服务端返回的用户归属为准。
+- 演示页分别读取摄像头最新帧、设备实际锁舌状态和通行事件。断流清除画面并保留最后采集时间，失去反馈时显示未知。切换设备、隐藏或离开页面会停止当前轮询并释放图像。
+- 访客验证消耗凭证额度，丢失执行回应时使用原凭证查询结果。反馈区分模拟执行和实体确认。
+
+## 验证
+
+```sh
 npm test
 npm run lint
 npm run typecheck
@@ -16,57 +38,21 @@ npm run format:check
 npm run build
 ```
 
-依赖版本以 `package-lock.json` 为准。`minimatch` 开发依赖覆盖用于修复 GHSA-g3hv-75wg-m249；修改覆盖前执行依赖审计和前端检查。
-
-## 模块
-
-| 路径                             | 职责                                     |
-| -------------------------------- | ---------------------------------------- |
-| `src/app`                        | 路由、导航、布局和跨页面门控会话         |
-| `src/features`                   | 认证、门控、画面、动态、访客、设置和管理 |
-| `src/shared/api`                 | 传输、领域类型和响应校验                 |
-| `src/shared/lib`                 | 通用资源生命周期、账户状态和显示格式     |
-| `src/shared/ui`                  | 状态、通知、空态、标题、对话框和分页     |
-| `src/shared/styles` / `material` | 视觉变量、布局、弹簧交互和玻璃材质       |
-
-权限由后端执行；客户端导航和角色控制仅用于界面呈现。登录与授权令牌不进入 URL 或 Web Storage，私有图片在生命周期结束后释放对象 URL。
-
-## 状态语义
-
-- `reported_status` 为设备最近反馈，`status` 为目标状态，分别展示。
-- `executed` 需要确认字段：实体模式检查 `hardware_confirmed`；模拟模式检查 `execution_confirmed`、`simulation_confirmed`，同时要求 `hardware_confirmed=false`。
-- 轮询观察窗口为 45 秒。未取得结果时保留原命令查询入口，不自动重新发送控制指令。
-- 访客额度在验证并签发授权时扣减；恢复丢失响应使用原凭证。
-- 显式时区按偏移解释；历史无时区值标注服务器时间。快照展示接收时间。
-
-## 浏览器测试
-
-先启动前端，再执行确定性夹具测试：
+先启动前端，再执行隔离浏览器检查。Windows 可设置 `$env:BROWSER_CHANNEL = 'msedge'` 选用本机 Edge。`FRONTEND_URL` 默认为 `http://127.0.0.1:5173`，截图保存在未纳入版本控制的 `test-artifacts/`。
 
 ```sh
 npx playwright install chromium
 npm run test:browser
 npm run test:material
 npm run test:device-console
+npm run test:lock-simulator
 ```
 
-Windows 可设置 `$env:BROWSER_CHANNEL = 'msedge'` 使用系统 Edge。`FRONTEND_URL` 默认为 `http://127.0.0.1:5173`；截图输出至被忽略的 `test-artifacts/`。
-
-布局验收覆盖七个主页面在 320、390、768、1280 和 1440 像素宽度下的显示，以及空数据、请求失败、长名称、文字放大和窄屏弹窗。检查页面溢出、标签换行、弹窗边界和操作入口；截图需人工复核，自动化结果不替代视觉检查。
-
-真实 HTTP 集成仅连接隔离后端。从仓库根目录启动一个新的夹具进程：
-
-```sh
-python apps/api/tests/browser_fixture.py
-```
-
-保留前端与夹具进程，在本目录运行：
+工作区测试覆盖两种登录方式、旧链接、登记申请、管理员授权管理、演示掉线恢复及五种屏幕宽度。真实 HTTP 集成使用独立临时数据库。从仓库根目录运行 `python apps/api/tests/browser_fixture.py`，随后在本目录执行：
 
 ```powershell
 $env:ISOLATED_BACKEND_FIXTURE = '1'
 npm run test:integration
 ```
 
-夹具使用临时数据库，测试覆盖首次 TOTP 登记、会话恢复、命令回执、访客创建和撤销。重复运行前重启夹具，不将此测试指向实际部署。
-
-界面规范见[视觉系统](../../docs/design/visual-system.md)，业务字段见 [API 参考](../../docs/reference/api.md)。
+集成测试覆盖管理员首次绑定身份验证器、住户密码登录、跨角色访问控制、权限撤销以及访客凭证签发与撤销。重复执行前重启夹具。详见[接口契约](../../docs/reference/api.md)与[视觉系统](../../docs/design/visual-system.md)。

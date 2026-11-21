@@ -39,6 +39,9 @@ flowchart TD
 ```mermaid
 erDiagram
   User ||--o{ DeviceGrant : grants
+  User ||--o{ FaceEnrollment : enrolls
+  Device ||--o{ EntryAttempt : challenges
+  EntryAttempt |o--o| DoorCommand : authorizes
   User ||--o{ MFACredential : authenticates
   User ||--o{ GuestPass : invites
   Device ||--o{ DoorCommand : receives
@@ -54,24 +57,18 @@ erDiagram
 
 ```mermaid
 sequenceDiagram
-  participant U as 用户
-  participant W as 网页
-  participant S as 后端
   participant P as Pi
-  U->>W: 选择已授权家门
-  W->>S: 请求人脸验证
-  S->>P: 带认证的挑战与会话 nonce
-  P->>S: v3 保护的识别结果
-  W->>S: 确认身份/必要 TOTP
-  S-->>W: 短期设备绑定凭证
-  W->>S: 原子消费凭证
-  S-->>W: 命令已接受，等待设备确认
+  participant S as 后端
+  participant A as 模拟锁
+  P->>S: 检测到入镜，发起设备挑战
+  S-->>P: 绑定入镜事件的随机数及有效期
+  P->>S: 新帧识别结果、活体分数和模板版本
+  S->>S: 核实住户、门、登记与权限，原子创建指令
   P->>S: 查询待执行命令
   S-->>P: 绑定原请求的认证响应
-  P->>P: 去重、执行、读取反馈
+  P->>A: 按原命令编号执行，读取反馈
   P->>S: 执行回执与观测状态
-  W->>S: 查询原命令
-  S-->>W: 执行/失败/过期/未知
+  A->>A: 按持久化期限将锁舌复位
 ```
 
 网络丢失时不重签发访客凭证，不把消息发送成功当作开门成功。命令状态机如下；网页观察超时是“未知”，不会凭本机时钟替后端判定已过期。

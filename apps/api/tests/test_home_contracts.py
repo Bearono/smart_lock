@@ -66,7 +66,13 @@ class HomeContractsTests(unittest.TestCase):
             self.headers = {
                 name: {
                     "Authorization": "Bearer "
-                    + create_access_token(identity=name, additional_claims={"mfa": True})
+                    + create_access_token(
+                        identity=name,
+                        additional_claims={
+                            "assurance": "password_totp" if name == "operator" else "password",
+                            "auth_version": 0,
+                        },
+                    )
                 }
                 for name in ("operator", "member")
             }

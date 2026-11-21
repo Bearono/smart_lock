@@ -9,6 +9,10 @@ try {
   // Storage may be disabled; current sessions do not depend on Web Storage.
 }
 
+export function workspacePath(role: string) {
+  return role === 'admin' ? '/admin' : '/resident'
+}
+
 export function setAccount(username: string, role: string) {
   Object.assign(account, { username, role, loaded: true })
 }

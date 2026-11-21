@@ -6,8 +6,10 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import uuid
 
 MODES = ("normal", "jammed", "feedback_lost")
+RELOCK_SECONDS = 5
 
 
 class StateStore:
@@ -19,7 +21,13 @@ class StateStore:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS bolt (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL, fault TEXT NOT NULL)"
             )
-            db.execute("INSERT OR IGNORE INTO bolt VALUES (1,'LOCKED','normal')")
+            db.execute("INSERT OR IGNORE INTO bolt(id,state,fault) VALUES (1,'LOCKED','normal')")
+            if "relock_at" not in {row[1] for row in db.execute("PRAGMA table_info(bolt)")}:
+                db.execute("ALTER TABLE bolt ADD COLUMN relock_at REAL")
+                db.execute(
+                    "UPDATE bolt SET relock_at=? WHERE state='UNLOCKED'",
+                    (self.clock() + RELOCK_SECONDS,),
+                )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, target TEXT NOT NULL, expires REAL NOT NULL, observed TEXT NOT NULL, executed_at REAL)"
             )
@@ -34,12 +42,41 @@ class StateStore:
     def connect(self):
         return closing(sqlite3.connect(self.path, timeout=3))
 
+    def _relock(self, db, now):
+        due = db.execute(
+            "SELECT state,fault FROM bolt WHERE id=1 AND relock_at<=?", (now,)
+        ).fetchone()
+        if due is None:
+            return
+        state, fault = due
+        if fault != "jammed":
+            state = "LOCKED"
+        db.execute("UPDATE bolt SET state=?,relock_at=NULL WHERE id=1", (state,))
+        db.execute(
+            "INSERT INTO commands (id,target,expires,observed,executed_at) VALUES (?,?,?,?,?)",
+            (
+                uuid.uuid4().hex,
+                "LOCKED",
+                now,
+                "UNKNOWN" if fault == "feedback_lost" else state,
+                now,
+            ),
+        )
+
+    def relock_if_due(self):
+        now = self.clock()
+        with self.connect() as db, db:
+            if db.execute("SELECT 1 FROM bolt WHERE id=1 AND relock_at<=?", (now,)).fetchone():
+                db.execute("BEGIN IMMEDIATE")
+                self._relock(db, now)
+
     def claim(self, nonce, expires):
         with self.connect() as db, db:
             db.execute("DELETE FROM nonces WHERE expires < ?", (self.clock(),))
             db.execute("INSERT INTO nonces VALUES (?,?)", (nonce, expires))
 
     def read(self, *, include_commands=False):
+        self.relock_if_due()
         with self.connect() as db:
             db.execute("BEGIN")
             state, fault = db.execute("SELECT state,fault FROM bolt WHERE id=1").fetchone()
@@ -90,6 +127,7 @@ class StateStore:
         with self.connect() as db, db:
             db.execute("BEGIN IMMEDIATE")
             executed_at = self.clock()
+            self._relock(db, executed_at)
             if executed_at >= expires:
                 raise ValueError("Command expired while waiting for simulated actuator")
             previous = db.execute(
@@ -103,7 +141,8 @@ class StateStore:
                 state, fault = db.execute("SELECT state,fault FROM bolt WHERE id=1").fetchone()
                 if fault != "jammed":
                     state = target
-                    db.execute("UPDATE bolt SET state=? WHERE id=1", (state,))
+                    due = executed_at + RELOCK_SECONDS if state == "UNLOCKED" else None
+                    db.execute("UPDATE bolt SET state=?,relock_at=? WHERE id=1", (state, due))
                 observed = "UNKNOWN" if fault == "feedback_lost" else state
                 db.execute(
                     "INSERT INTO commands (id,target,expires,observed,executed_at) VALUES (?,?,?,?,?)",
@@ -121,5 +160,12 @@ class StateStore:
         if fault not in MODES:
             raise ValueError("Unknown simulation fault")
         with self.connect() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._relock(db, self.clock())
             db.execute("UPDATE bolt SET fault=? WHERE id=1", (fault,))
+            if fault == "normal":
+                db.execute(
+                    "UPDATE bolt SET relock_at=? WHERE state='UNLOCKED' AND relock_at IS NULL",
+                    (self.clock() + RELOCK_SECONDS,),
+                )
         return self.read()

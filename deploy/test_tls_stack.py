@@ -108,6 +108,7 @@ with app.app_context():
     password, secret = secrets.token_urlsafe(32), pyotp.random_base32()
     user = User(username='tls_review', status='approved', role='admin', password_hash=hash_password(password))
     db.session.add(user)
+    db.session.add(User(username='tls_resident', status='approved', role='user', password_hash=hash_password(password)))
     db.session.flush()
     db.session.add(MFACredential(user_id=user.id, credential_type='totp', credential_data=secret, is_active=True))
     db.session.commit()
@@ -140,6 +141,29 @@ with app.app_context():
                 and response.headers.get("X-Content-Type-Options") == "nosniff",
             )
             check("anonymous session rejected", get("/api/account/session").status_code == 401)
+            with requests.Session() as resident:
+                resident.trust_env = False
+                resident.verify = session.verify
+                login = resident.post(
+                    base + "/api/login/pre",
+                    json={"username": "tls_resident", "password": identity["password"]},
+                    headers={"X-SmartLock-Session": "browser"},
+                    timeout=15,
+                )
+                check(
+                    "resident password creates browser session",
+                    login.ok
+                    and login.json().get("authenticated") is True
+                    and "access_token" not in login.json(),
+                )
+                check(
+                    "resident can read own workspace",
+                    resident.get(base + "/api/resident/overview", timeout=10).status_code == 200,
+                )
+                check(
+                    "resident excluded from management",
+                    resident.get(base + "/api/admin/users", timeout=10).status_code == 403,
+                )
             pre = post(
                 "/api/login/pre", {"username": "tls_review", "password": identity["password"]}
             )

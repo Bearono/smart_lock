@@ -96,7 +96,20 @@ class CameraTests(unittest.TestCase):
         finally:
             manager._capture_lock.release()
 
-    def test_close_is_idempotent_and_opencv_always_releases_capture(self):
+    def test_connected_usb_camera_remains_open_until_disconnect_or_shutdown(self):
+        manager = CameraManager(backend="opencv")
+        cap = Mock()
+        cap.read.side_effect = [(True, "first"), (True, "next"), (False, None)]
+        with patch("camera_core.cv2.VideoCapture", return_value=cap) as open_camera:
+            self.assertEqual(manager.capture_frame(), "first")
+            self.assertEqual(manager.capture_frame(), "next")
+            cap.release.assert_not_called()
+            self.assertIsNone(manager.capture_frame())
+        open_camera.assert_called_once()
+        manager.close()
+        cap.release.assert_called_once()
+
+    def test_close_is_idempotent_and_unavailable_opencv_capture_is_released(self):
         manager = CameraManager(backend="opencv")
         cap = Mock()
         cap.isOpened.return_value = False

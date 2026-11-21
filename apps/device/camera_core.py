@@ -17,6 +17,7 @@ class CameraManager:
             raise ValueError("Camera capture timeout must be within (0, 30] seconds")
         self.capture_timeout = capture_timeout
         self._picamera2 = None
+        self._opencv = None
         self._capture_lock = Lock()
         self._cleanup_thread = None
 
@@ -28,7 +29,7 @@ class CameraManager:
                 return None
             self._picamera2 = Picamera2()
             config = self._picamera2.create_preview_configuration(
-                main={"format": "RGB888", "size": (640, 480)}
+                main={"format": "RGB888", "size": (640, 480)}, queue=False
             )
             self._picamera2.configure(config)
             self._picamera2.start()
@@ -39,16 +40,24 @@ class CameraManager:
         return job.get_result(timeout=self.capture_timeout)
 
     def _capture_with_opencv(self):
-        cap = cv2.VideoCapture(self.device_index)
-        try:
-            if not cap.isOpened():
+        if self._opencv is None:
+            self._opencv = cv2.VideoCapture(self.device_index)
+            if not self._opencv.isOpened():
+                self._close_opencv()
                 return None
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            ret, frame = cap.read()
-            return frame if ret else None
-        finally:
-            cap.release()
+            self._opencv.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            self._opencv.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            self._opencv.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        ret, frame = self._opencv.read()
+        if not ret:
+            self._close_opencv()
+            return None
+        return frame
+
+    def _close_opencv(self):
+        camera, self._opencv = self._opencv, None
+        if camera is not None:
+            camera.release()
 
     def capture_frame(self):
         if not self._capture_lock.acquire(timeout=self.capture_timeout):
@@ -61,6 +70,7 @@ class CameraManager:
         except Exception:
             logging.getLogger(__name__).exception("Camera capture failed")
             self._close_picamera2()
+            self._close_opencv()
             return None
         finally:
             self._capture_lock.release()
@@ -87,13 +97,14 @@ class CameraManager:
             return
         try:
             self._close_picamera2()
+            self._close_opencv()
         finally:
             self._capture_lock.release()
 
     def _capture_frame(self):
         if self.backend == "picamera2":
             return self._capture_with_picamera2()
-        if self.backend == "opencv":
+        if self.backend == "opencv" or self._opencv is not None:
             return self._capture_with_opencv()
 
         frame = self._capture_with_picamera2()

@@ -146,6 +146,39 @@ class LockSimulatorTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in commands], [identity * 32 for identity in "cba"])
         self.assertEqual([item["executed_at"] for item in commands], [990, 1001, 1000])
 
+    def test_relock_deadline_survives_restart_and_duplicate_unlock(self):
+        command = self.command()
+        self.post("/commands", command)
+        self.now += 4
+        self.assertEqual(self.post("/commands", command).json["reported_status"], "UNLOCKED")
+        store = service.StateStore(self.path, clock=lambda: self.now)
+        self.now += 1
+        store.relock_if_due()
+        store.relock_if_due()
+        state = self.display().json
+        self.assertEqual(state["reported_status"], "LOCKED")
+        self.assertEqual(
+            [item["target_status"] for item in state["commands"]], ["LOCKED", "UNLOCKED"]
+        )
+        self.assertEqual(self.post("/commands", command).json["reported_status"], "UNLOCKED")
+        self.assertEqual(store.read()["command_count"], 2)
+        self.assertEqual(store.read()["reported_status"], "LOCKED")
+
+    def test_relock_preserves_fault_feedback_and_newer_deadline(self):
+        self.post("/commands", self.command())
+        self.now += 4
+        self.post("/commands", self.command("b"))
+        self.now += 2
+        self.assertEqual(self.display().json["reported_status"], "UNLOCKED")
+        self.post("/fault", {"fault": "jammed"})
+        self.now += 3
+        failed = self.display().json
+        self.assertEqual(failed["commands"][0]["status"], "failed")
+        self.assertEqual(failed["reported_status"], "UNLOCKED")
+        self.post("/fault", {"fault": "normal"})
+        self.now += 5
+        self.assertEqual(self.display().json["reported_status"], "LOCKED")
+
     def test_legacy_database_migration_keeps_state_and_does_not_invent_timestamps(self):
         legacy = Path(self.directory.name) / "legacy.db"
         with closing(sqlite3.connect(legacy)) as db, db:
@@ -276,6 +309,7 @@ class LockSimulatorTests(unittest.TestCase):
         store.clock = lambda: next(ticks)
         with self.assertRaisesRegex(ValueError, "expired while waiting"):
             store.execute(self.command())
+        store.clock = lambda: 1032
         self.assertEqual(store.read()["reported_status"], "LOCKED")
 
 

@@ -66,10 +66,23 @@ def device_password(device_id):
 
 def revoke_device_capabilities(device_id):
     """Caller commits identity changes, revocations and audit together."""
-    from app.models import AuthSession, DeviceSecuritySession, GuestPass, UnlockToken
+    from app.models import (
+        AuthSession,
+        DeviceSecuritySession,
+        FaceEnrollment,
+        GuestPass,
+        UnlockToken,
+    )
     from app.door_commands import revoke_pending
+    from app.entry_flow import EntryAttempt
 
     DeviceSecuritySession.query.filter_by(device_id=device_id).delete(synchronize_session=False)
+    FaceEnrollment.query.filter_by(device_id=device_id).filter(
+        FaceEnrollment.status.in_(["capturing", "activating"])
+    ).update({"status": "failed", "attempt": None, "candidate": None}, synchronize_session="fetch")
+    EntryAttempt.query.filter_by(device_id=device_id, status="verifying").update(
+        {"status": "revoked", "reason": "DEVICE_UNAVAILABLE"}, synchronize_session=False
+    )
     AuthSession.query.filter_by(device_id=device_id).filter(
         AuthSession.status.in_(["pending", "processing", "face_verified", "totp_required"])
     ).update({"status": "failed"}, synchronize_session="fetch")

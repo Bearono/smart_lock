@@ -3,11 +3,12 @@
 from app.time_contract import timestamp as serialize_time
 from flask import request, jsonify
 from app.extensions import db
-from app.door_auth import device_binding
+from app.guest_authority import valid_issuer
+from app.routes.admin import admin_required
 from app.authorization import revoke_guest
 from app.validation import text_field
 from app.models import AccessLog, GuestPass, UnlockToken, User
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import get_jwt_identity
 from datetime import datetime, timedelta
 import secrets
 import hashlib
@@ -15,7 +16,7 @@ from . import mfa_bp
 
 
 @mfa_bp.route("/mfa/guest/create", methods=["POST"])
-@jwt_required()
+@admin_required
 def create_guest_pass():
     """创建访客临时授权"""
     data = request.get_json() or {}
@@ -26,9 +27,8 @@ def create_guest_pass():
 
     username = get_jwt_identity()
     user = User.query.filter_by(username=username).first()
-    binding = device_binding(user.id, device_id)
-    if not binding or binding.is_locked:
-        return jsonify(msg="Active device binding required"), 403
+    if not valid_issuer(user, device_id):
+        return jsonify(msg="An enabled door is required"), 403
     if (
         type(valid_hours) is not int
         or not 1 <= valid_hours <= 168
@@ -78,8 +78,7 @@ def verify_guest_pass():
     if not guest_pass:
         return jsonify({"msg": "Invalid pass code"}), 401
     owner = db.session.get(User, guest_pass.created_by)
-    binding = device_binding(guest_pass.created_by, guest_pass.device_id)
-    if not owner or owner.status != "approved" or not binding or binding.is_locked:
+    if not valid_issuer(owner, guest_pass.device_id):
         return jsonify(msg="Guest authorization revoked"), 403
 
     # 检查有效期
@@ -133,26 +132,19 @@ def verify_guest_pass():
 
 
 @mfa_bp.route("/mfa/guest/list", methods=["GET"])
-@jwt_required()
+@admin_required
 def list_guest_passes():
-    username = get_jwt_identity()
-    user = User.query.filter_by(username=username).first()
-    if not user:
-        return jsonify({"msg": "User not found"}), 404
-
-    passes = GuestPass.query.filter_by(created_by=user.id).order_by(GuestPass.id.desc()).all()
+    passes = GuestPass.query.order_by(GuestPass.id.desc()).all()
     return jsonify([guest_pass.to_dict() for guest_pass in passes]), 200
 
 
 @mfa_bp.route("/mfa/guest/revoke/<int:pass_id>", methods=["POST"])
-@jwt_required()
+@admin_required
 def revoke_guest_pass(pass_id):
     """撤销访客授权"""
     username = get_jwt_identity()
-    user = User.query.filter_by(username=username).first()
-
     guest_pass = db.session.get(GuestPass, pass_id)
-    if not guest_pass or guest_pass.created_by != user.id:
+    if not guest_pass:
         return jsonify({"msg": "Pass not found"}), 404
 
     revoke_guest(guest_pass)

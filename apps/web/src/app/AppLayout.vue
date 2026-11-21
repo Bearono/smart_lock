@@ -1,129 +1,89 @@
 <script setup lang="ts">
-import { ref, provide, onMounted, computed, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createDoorSession, doorSessionKey } from '../features/door/useDoorSession.ts'
+import { auth } from '../shared/api/index'
+import { account, clearAccount, workspacePath } from '../shared/lib/account'
+import { useFloatingSelection } from '../shared/material/selection'
 import AppIcon from '../shared/ui/AppIcon.vue'
-import AppDialog from '../shared/ui/AppDialog.vue'
-import CommandStatus from '../features/door/CommandStatus.vue'
-import RecentActivity from '../features/home/RecentActivity.vue'
-import { auth } from '../shared/api/index.ts'
-import { account, clearAccount } from '../shared/lib/account.ts'
 import InlineNotice from '../shared/ui/InlineNotice.vue'
-import { useFloatingSelection } from '../shared/material/selection.ts'
+
 const route = useRoute(),
   router = useRouter()
-const navigationElement = ref<HTMLElement | null>(null)
-useFloatingSelection(navigationElement, () => route.path)
-const acknowledgeOpen = ref(false)
-const username = computed(() => account.username || '用户')
-const isAdmin = computed(() => account.role === 'admin')
-const logoutError = ref('')
-const signingOut = ref(false)
-const session = createDoorSession()
-provide(doorSessionKey, session)
-const { command, commandStatus, selected, selectedId, phase, refreshing } = session
-const commandPanel = ref<HTMLElement | null>(null)
-watch(
-  () => command.value?.id,
-  (id) => {
-    if (id && route.path === '/dashboard') {
-      commandPanel.value?.focus({ preventScroll: true })
-      commandPanel.value?.scrollIntoView({ block: 'start', behavior: 'auto' })
-    }
-  },
-  { flush: 'post' }
+const activeNav = ref<HTMLElement | null>(null)
+useFloatingSelection(activeNav, () => route.path)
+const admin = computed(() => account.role === 'admin')
+const home = computed(() => workspacePath(account.role))
+const navigation = computed(() =>
+  admin.value
+    ? [
+        ['工作台', '工作台', '/admin', 'home'],
+        ['住户与权限', '住户', '/admin/residents', 'users'],
+        ['设备', '设备', '/admin/devices', 'doors'],
+        ['事件记录', '事件', '/admin/events', 'records'],
+        ['访客凭证', '访客', '/admin/guests', 'guests']
+      ]
+    : [
+        ['我的通行', '我的通行', '/resident', 'doors'],
+        ['我的记录', '我的记录', '/resident/records', 'records'],
+        ['个人资料', '个人资料', '/resident/profile', 'users']
+      ]
 )
-const navigation = [
-  { path: '/dashboard', name: '我的家', icon: 'doors' },
-  { path: '/dashboard/records', name: '动态', icon: 'records' },
-  { path: '/dashboard/guests', name: '访客', icon: 'guests' },
-  { path: '/dashboard/security', name: '设置', icon: 'shield' }
-]
-const pageTitle = computed(
-  () =>
-    ({
-      '/dashboard': '我的家',
-      '/dashboard/records': '家门动态',
-      '/dashboard/guests': '访客通行',
-      '/dashboard/security': '账户与设置',
-      '/dashboard/alarms': '异常提醒',
-      '/dashboard/users': '成员与权限',
-      '/dashboard/evidence': '安全证据'
-    })[route.path] || '我的家'
-)
-
+const signingOut = ref(false),
+  error = ref('')
 async function logout() {
   if (signingOut.value) return
   signingOut.value = true
-  logoutError.value = ''
+  error.value = ''
   try {
     await auth.logout()
     clearAccount()
-    router.replace('/')
+    await router.replace('/')
   } catch {
-    logoutError.value = '退出结果未确认，请检查连接后重试'
+    error.value = '退出结果未确认，请检查连接后重试'
   } finally {
     signingOut.value = false
   }
 }
-onMounted(session.initialize)
-function acknowledge() {
-  commandStatus.value = 'acknowledged'
-  acknowledgeOpen.value = false
-  session.resetFlow()
-}
 </script>
 <template>
   <a class="sr-only" href="#main-content">跳到主要内容</a>
-  <div class="app-layout">
+  <div class="app-layout" :class="admin ? 'admin-layout' : 'resident-layout'">
     <aside class="home-sidebar">
-      <RouterLink to="/dashboard" class="brand">
+      <RouterLink :to="home" class="brand">
         <span class="brand-symbol"><AppIcon name="home" :size="24" /></span>
         <span>
-          <strong class="brand-name">SmartLock</strong>
-          <span class="brand-caption">门锁与摄像头</span>
+          <strong class="brand-name">安居</strong>
+          <span class="brand-caption">{{ admin ? '管理后台' : '住户服务' }}</span>
         </span>
       </RouterLink>
-      <nav ref="navigationElement" v-glass class="home-navigation" aria-label="主要导航">
+      <nav ref="activeNav" v-glass class="home-navigation" aria-label="主要导航">
         <RouterLink
-          v-for="item in navigation"
-          :key="item.path"
-          :to="item.path"
-          :class="['nav-link', { 'router-link-active': route.path === item.path }]"
-          :active-class="item.path === '/dashboard' ? '' : 'router-link-active'"
-          :aria-current="route.path === item.path ? 'page' : undefined"
+          v-for="[label, compact, path, icon] in navigation"
+          :key="path"
+          :to="path"
+          class="nav-link"
+          active-class=""
+          exact-active-class="router-link-active"
+          :aria-label="label"
+          :aria-current="route.path === path ? 'page' : undefined"
         >
-          <AppIcon :name="item.icon" />
-          {{ item.name }}
+          <AppIcon :name="icon" />
+          <span class="nav-wide">{{ label }}</span>
+          <span class="nav-compact" aria-hidden="true">{{ compact }}</span>
           <span class="nav-indicator" />
-        </RouterLink>
-      </nav>
-      <nav v-if="isAdmin" class="management-navigation" aria-label="家庭管理">
-        <span class="navigation-label">家庭管理</span>
-        <RouterLink to="/dashboard/alarms">
-          <AppIcon name="alarms" :size="19" />
-          异常提醒
-        </RouterLink>
-        <RouterLink to="/dashboard/users">
-          <AppIcon name="users" :size="19" />
-          成员与权限
-        </RouterLink>
-        <RouterLink to="/dashboard/evidence">
-          <AppIcon name="shield" :size="19" />
-          安全证据
         </RouterLink>
       </nav>
     </aside>
     <div class="workspace">
       <header class="home-header">
         <div class="workspace-heading">
-          <AppIcon name="home" :size="17" />
-          <strong>{{ pageTitle }}</strong>
+          <AppIcon :name="admin ? 'shield' : 'home'" :size="17" />
+          <strong>{{ admin ? '管理后台' : '住户服务' }}</strong>
         </div>
         <div v-glass class="topbar-actions">
-          <RouterLink class="account-link" to="/dashboard/security">
-            <span class="avatar">{{ username.slice(0, 1).toUpperCase() }}</span>
-            <span class="account-name" :title="username">{{ username }}</span>
+          <RouterLink class="account-link" :to="home + '/profile'" aria-label="账户资料">
+            <span class="avatar">{{ account.username.slice(0, 1).toUpperCase() }}</span>
+            <span class="account-name">{{ account.username }}</span>
           </RouterLink>
           <button class="icon-button" aria-label="退出登录" :disabled="signingOut" @click="logout">
             <AppIcon name="logout" :size="18" />
@@ -131,61 +91,9 @@ function acknowledge() {
         </div>
       </header>
       <main id="main-content" class="main-content" tabindex="-1">
-        <InlineNotice v-if="logoutError" tone="danger">{{ logoutError }}</InlineNotice>
-        <RouterView />
-        <section
-          v-if="command"
-          ref="commandPanel"
-          class="panel command-tray"
-          tabindex="-1"
-          aria-label="本次执行结果"
-        >
-          <div class="panel-head">
-            <div>
-              <h3>本次{{ command.action }}结果</h3>
-              <p class="subtext mono">{{ command.deviceId }}</p>
-            </div>
-            <RouterLink
-              v-if="route.path !== '/dashboard'"
-              class="button button--small"
-              to="/dashboard"
-            >
-              返回我的家
-            </RouterLink>
-          </div>
-          <div class="panel-body">
-            <CommandStatus :command-id="command.id" @settled="session.settled" />
-            <button
-              v-if="commandStatus === 'unknown'"
-              class="table-action"
-              @click="acknowledgeOpen = true"
-            >
-              已核查现场，结束本次跟踪
-            </button>
-          </div>
-        </section>
-        <RecentActivity
-          v-if="route.path === '/dashboard' && selected"
-          class="home-activity"
-          :device-id="selectedId"
-          :refresh-signal="`${phase}:${refreshing}`"
-        />
+        <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
+        <RouterView :key="route.path" />
       </main>
     </div>
   </div>
-  <AppDialog
-    v-if="acknowledgeOpen"
-    title="结束结果待确认的操作跟踪"
-    @close="acknowledgeOpen = false"
-  >
-    <div class="stack">
-      <p>
-        本次执行结果仍然未知。请确认已检查现场状态，再结束跟踪并进行新的操作。结束跟踪不会撤销或重新发送原命令。
-      </p>
-      <div class="button-group">
-        <button class="button button--primary" @click="acknowledge">已核查，结束跟踪</button>
-        <button class="button" @click="acknowledgeOpen = false">继续核查</button>
-      </div>
-    </div>
-  </AppDialog>
 </template>

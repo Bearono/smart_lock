@@ -1,12 +1,13 @@
+from app.routes.admin import admin_required
 from app.time_contract import timestamp as serialize_time
 from datetime import datetime
 
 from flask import Blueprint, jsonify, request
-from flask_jwt_extended import get_jwt_identity, jwt_required
+from flask_jwt_extended import jwt_required
 
 from app.extensions import db
 from app.models import AccessLog, Device, UnlockToken, User, GuestPass
-from app.door_auth import device_binding
+from app.guest_authority import valid_issuer
 from app.secure_payload import decrypt_secure_payload
 from app.permissions import require_device, current_user
 from app.door_commands import acknowledge, enqueue, refresh, current as current_command
@@ -16,15 +17,6 @@ from smartlock_protocol.v2 import SecureResponse
 from app.validation import text_field
 
 lock_bp = Blueprint("lock", __name__)
-
-
-def _get_or_create_device(device_id):
-    device = Device.query.filter_by(device_id=device_id).first()
-    if not device:
-        device = Device(device_id=device_id, status="LOCKED")
-        db.session.add(device)
-        db.session.flush()
-    return device
 
 
 @lock_bp.route("/status", methods=["GET"])
@@ -41,51 +33,6 @@ def get_status():
             "execution_mode": device.execution_mode,
             "battery": device.battery,
             "last_update": serialize_time(device.last_update) if device.last_update else None,
-        }
-    ), 200
-
-
-@lock_bp.route("/control", methods=["POST"])
-@jwt_required()
-def control_lock():
-    current_user = get_jwt_identity()
-    data = request.get_json() or {}
-    action = data.get("action")
-    device_id = text_field(data, "device_id", maximum=50)
-
-    if action not in ["LOCK", "UNLOCK"]:
-        return jsonify({"msg": "action must be LOCK or UNLOCK"}), 400
-    if action == "UNLOCK":
-        return jsonify(
-            msg="Use MFA authentication and consume an unlock token", code="MFA_REQUIRED"
-        ), 403
-    user = User.query.filter_by(username=current_user).first()
-    binding = device_binding(user.id, device_id)
-    if not binding:
-        return jsonify(msg="Device not bound"), 403
-
-    device = _get_or_create_device(device_id)
-    device.status = "LOCKED"
-    command = enqueue(device_id, device.status, user.id)
-
-    db.session.add(
-        AccessLog(
-            action="REMOTE_UNLOCK" if action == "UNLOCK" else "REMOTE_LOCK",
-            username=current_user,
-            device_id=device_id,
-            command_id=command.id,
-        )
-    )
-    db.session.commit()
-
-    return jsonify(
-        {
-            "status": "success",
-            "msg": "Lock command accepted; hardware confirmation pending",
-            "command_id": command.id,
-            "command_accepted": True,
-            "hardware_confirmed": False,
-            "new_status": device.status,
         }
     ), 200
 
@@ -109,14 +56,22 @@ def verify_unlock_token():
     if not unlock_token.device_id or unlock_token.device_id != device_id:
         return jsonify(msg="Unlock token is not valid for this device"), 403
     user = db.session.get(User, unlock_token.user_id)
-    binding = device_binding(unlock_token.user_id, device_id)
-    if not user or user.status != "approved" or not binding or binding.is_locked:
-        return jsonify(msg="Unlock authorization revoked"), 403
-    guest_pass = None
-    if unlock_token.request_id.startswith("guest_"):
-        guest_pass = db.session.get(GuestPass, int(unlock_token.request_id[6:]))
-        if not guest_pass or not guest_pass.is_active or guest_pass.valid_until <= datetime.now():
-            return jsonify(msg="Guest authorization revoked or expired"), 403
+    guest_id = (unlock_token.request_id or "").removeprefix("guest_")
+    if (
+        not unlock_token.request_id.startswith("guest_")
+        or not guest_id.isdecimal()
+        or not valid_issuer(user, device_id)
+    ):
+        return jsonify(msg="Visitor authorization required"), 403
+    guest_pass = db.session.get(GuestPass, int(guest_id))
+    if (
+        not guest_pass
+        or guest_pass.created_by != user.id
+        or guest_pass.device_id != device_id
+        or not guest_pass.is_active
+        or not guest_pass.valid_from <= datetime.now() < guest_pass.valid_until
+    ):
+        return jsonify(msg="Guest authorization revoked or expired"), 403
 
     # Consume and update desired state in one transaction. Exactly one request wins.
     claimed = UnlockToken.query.filter(
@@ -134,9 +89,7 @@ def verify_unlock_token():
         device = Device(device_id=device_id)
         db.session.add(device)
     device.status = "UNLOCKED"
-    command = enqueue(
-        device_id, "UNLOCKED", user.id, guest_pass_id=guest_pass.id if guest_pass else None
-    )
+    command = enqueue(device_id, "UNLOCKED", user.id, guest_pass_id=guest_pass.id)
     unlock_token.command_id = command.id
 
     db.session.add(
@@ -211,7 +164,9 @@ def command_status(command_id):
     command = db.session.get(DoorCommand, command_id)
     if not command:
         return jsonify(msg="Command not found"), 404
-    require_device(command.device_id)
+    user = current_user()
+    if user.role != "admin" and (command.user_id != user.id or command.guest_pass_id is not None):
+        return jsonify(msg="Command not found"), 404
     status = refresh(command).status
     db.session.commit()
     return jsonify(
@@ -253,7 +208,7 @@ def capability_command_status():
 
 
 @lock_bp.route("/history", methods=["GET"])
-@jwt_required()
+@admin_required
 def get_history():
     page = max(1, request.args.get("page", 1, type=int))
     per_page = min(100, max(1, request.args.get("per_page", 10, type=int)))

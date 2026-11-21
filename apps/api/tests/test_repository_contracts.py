@@ -71,7 +71,7 @@ class RepositoryContracts(unittest.TestCase):
                     doc.write_text(content, encoding="utf-8")
                     self.assertEqual(bool(checks.check_documents(root, [doc])), rejected)
 
-    def test_mfa_http_contract_is_preserved_across_module_split(self):
+    def test_current_mfa_contract_excludes_legacy_manual_door_routes(self):
         sys.path.insert(0, str(ROOT / "apps/api"))
         from app import create_app
 
@@ -89,6 +89,12 @@ class RepositoryContracts(unittest.TestCase):
             for rule in app.url_map.iter_rules()
             if rule.endpoint.startswith("mfa.")
         }
+        self.assertFalse(
+            any(
+                "open-door" in rule.rule or rule.rule == "/api/lock/control"
+                for rule in app.url_map.iter_rules()
+            )
+        )
         self.assertEqual(
             actual, {item["endpoint"]: (item["rule"], sorted(item["methods"])) for item in expected}
         )

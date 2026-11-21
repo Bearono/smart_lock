@@ -2,18 +2,27 @@
 
 [![CI](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml)
 
-基于树莓派的门禁验证系统。Web 和 Android 客户端共享业务后端，通过人脸与活体检测、动态验证码和一次性授权完成开门流程，独立 ARM64 服务模拟锁状态并返回执行回执。
+基于树莓派的门禁系统。住户在门前刷脸，设备完成身份与活体检查，后端核对该门的通行资格。独立 ARM64 服务执行模拟开锁并在约五秒后上锁。网页和 Android App 提供住户服务与管理后台。
 
 **[下载 Android APK](https://github.com/Bearono/smart_lock/releases/download/v1.1.0/SmartLock-1.1.0.apk)** · [版本说明与校验文件](https://github.com/Bearono/smart_lock/releases/tag/v1.1.0) · [部署指南](deploy/README.md) · [文档目录](docs/README.md)
 
 ## 功能
 
-- **身份验证**：账户审批、TOTP 登录、设备访问权限、人脸与活体验证。
-- **门锁控制**：一次性开门授权、持久命令去重、执行回执和异常状态查询。
-- **模拟锁面板**：独立展示锁舌状态与执行记录，支持全屏演示。
-- **访客通行**：有效期、验证次数限制、凭证撤销和原命令结果恢复。
-- **门前画面**：CSI 摄像头按需拍照、私有快照读取和访问控制。
-- **管理与审计**：设备命名、成员权限、操作记录、人脸验证记录和告警处理。
+- **门口通行**。摄像头持续采集，设备为每次入镜发起认证。通行结果依据对应命令的执行回执。
+- **住户端**。住户凭密码登录，查看自己的通行资格与记录，申请登记或更新人脸。
+- **管理后台**。管理员凭密码和动态验证码登录，审批住户、办理人脸登记、授予或撤销通行权并管理访客凭证。
+- **演示面板**。管理员在同一屏查看最新门前画面、通行事件和锁舌反馈。预览帧只在内存中流转。
+
+## 电脑彩排
+
+按[开发指南](docs/development.md)安装依赖，在仓库根目录执行以下命令。彩排使用临时数据库、软件设备和带标识的测试画面，无需手机、树莓派或 Docker。
+
+```sh
+python manage.py web-build
+python manage.py rehearse
+```
+
+浏览器打开终端给出的本机地址。用临时管理员账号登录，在彩排终端输入 `code` 取得该账号的验证码。进入「住户与权限」，给 `demo_resident` 授予「演练正门」权限，然后从「设备」打开「门口实况」。在终端输入 `enter` 模拟入镜，观察解锁与五秒复位。输入 `leave`，撤销授权后再次 `enter`，可核对拒绝记录。输入 `quit` 结束，临时数据随进程正常退出清理。
 
 ## 安装客户端
 

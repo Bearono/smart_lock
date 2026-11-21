@@ -18,6 +18,32 @@ class DeviceGrant(db.Model):
     device_id = db.Column(db.String(50), primary_key=True)
 
 
+class FaceEnrollment(db.Model):
+    __tablename__ = "face_enrollments"
+    __table_args__ = (
+        db.UniqueConstraint("device_id", "template_name", name="uq_face_template_owner"),
+    )
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
+    device_id = db.Column(db.String(50), primary_key=True)
+    template_name = db.Column(db.String(80))
+    status = db.Column(db.String(20), nullable=False, default="requested")
+    revision = db.Column(db.String(64))
+    candidate = db.Column(db.String(64))
+    attempt = db.Column(db.String(32))
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+
+
+class PortalMigration(db.Model):
+    __tablename__ = "portal_migrations"
+    version = db.Column(db.String(40), primary_key=True)
+
+
+class FaceEnrollmentRequest(db.Model):
+    __tablename__ = "face_enrollment_requests"
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
+    requested_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+
+
 class MediaAsset(db.Model):
     __tablename__ = "media_assets"
     filename = db.Column(db.String(80), primary_key=True)

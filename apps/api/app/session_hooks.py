@@ -9,11 +9,17 @@ def register_session_hooks():
         from app.models import User, MFACredential
 
         user = User.query.filter_by(username=payload.get("sub")).first()
+        if (
+            not user
+            or user.status != "approved"
+            or payload.get("auth_version") != user.auth_version
+        ):
+            return False
+        if user.role == "user":
+            return payload.get("assurance") == "password"
         return bool(
-            user
-            and user.status == "approved"
-            and payload.get("mfa") is True
-            and payload.get("auth_version", 0) == user.auth_version
+            user.role == "admin"
+            and payload.get("assurance") == "password_totp"
             and MFACredential.query.filter_by(
                 user_id=user.id, credential_type="totp", is_active=True
             ).first()
@@ -34,7 +40,7 @@ def register_session_hooks():
         from flask import jsonify
 
         return jsonify(
-            msg="MFA login required or account authorization revoked", code="LOGIN_REQUIRED"
+            msg="Login required or account authorization revoked", code="LOGIN_REQUIRED"
         ), 401
 
     @jwt.expired_token_loader

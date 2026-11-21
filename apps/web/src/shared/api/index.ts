@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { parseDevice, parseDevices, parseSnapshot } from './contracts.ts'
+import { parseDevice, parseDevices } from './contracts.ts'
 import { clearAccount } from '../lib/account.ts'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
@@ -19,7 +19,6 @@ const PUBLIC_401_PATHS = [
   '/api/mfa/guest/verify',
   '/api/lock/unlock-token/verify',
   '/api/lock/command-status',
-  '/api/mfa/open-door/',
   '/api/login/pre',
   '/api/login/mfa/verify',
   '/api/login/mfa/bind'
@@ -44,7 +43,7 @@ api.interceptors.response.use(
 export const auth = {
   session: () => api.get('/api/account/session'),
   logout: () => api.post('/api/logout'),
-  changePassword: (currentPassword: string, newPassword: string, code: string) =>
+  changePassword: (currentPassword: string, newPassword: string, code?: string) =>
     api.post('/api/account/password', {
       current_password: currentPassword,
       new_password: newPassword,
@@ -53,7 +52,11 @@ export const auth = {
   register: (username: string, password: string) =>
     api.post('/api/register', { username, password }),
   prelogin: (username: string, password: string) =>
-    api.post('/api/login/pre', { username, password }),
+    api.post(
+      '/api/login/pre',
+      { username, password },
+      { headers: { 'X-SmartLock-Session': 'browser' } }
+    ),
   verifyMfa: (preToken: string, code: string) =>
     api.post(
       '/api/login/mfa/verify',
@@ -83,8 +86,6 @@ export const lock = {
     ),
   consumeToken: (unlockToken: string, deviceId: string | undefined) =>
     api.post('/api/lock/unlock-token/verify', { unlock_token: unlockToken, device_id: deviceId }),
-  control: (action: string, deviceId = 'door_01') =>
-    api.post('/api/lock/control', { action, device_id: deviceId }),
   getHistory: (page = 1, perPage = 10, deviceId?: string) =>
     api.get('/api/lock/history', {
       params: { page, per_page: perPage, device_id: deviceId || undefined }
@@ -104,14 +105,6 @@ export const device = {
 }
 
 export const mfa = {
-  getStatus: () => api.get('/api/mfa/status'),
-  bindDevice: (deviceId: string | undefined, devicePubkey: string) =>
-    api.post('/api/mfa/bind/device', { device_id: deviceId, device_pubkey: devicePubkey }),
-  unbindDevice: (deviceId?: string) => api.post('/api/mfa/unbind/device', { device_id: deviceId }),
-  openDoorRequest: (deviceId?: string) =>
-    api.post('/api/mfa/open-door/request', { device_id: deviceId }),
-  openDoorConfirm: (requestId: string, totpCode?: string) =>
-    api.post('/api/mfa/open-door/confirm', { request_id: requestId, totp_code: totpCode }),
   adminUnlock: (targetUsername: string) =>
     api.post('/api/mfa/admin/device/unlock', { target_username: targetUsername }),
   createGuest: (guestName: string, validHours = 24, maxUses = 1, deviceId: string | undefined) =>
@@ -135,30 +128,7 @@ export const alarm = {
     api.patch(`/api/alarms/${alarmId}`, { status })
 }
 
-export const face = {
-  getLogs: (
-    page = 1,
-    perPage = 10,
-    passed: string | undefined = undefined,
-    deviceId: string | undefined = undefined
-  ) => {
-    return api.get('/api/face/logs', {
-      params: { page, per_page: perPage, passed, device_id: deviceId || undefined }
-    })
-  }
-}
-
 export const media = {
-  clearSnapshot: (snapshotPath: string) =>
-    api.post('/api/snapshot/clear', { snapshot: snapshotPath }),
-  capture: async (deviceId: string) => {
-    const response = await api.post('/api/video/capture', { device_id: deviceId })
-    return { ...response, data: parseSnapshot(response.data) }
-  },
-  latest: async (deviceId?: string) => {
-    const response = await api.get('/api/video/latest', { params: { device_id: deviceId } })
-    return { ...response, data: parseSnapshot(response.data) }
-  },
   image: (path: string) => {
     if (!/^\/api\/media\/[a-f0-9]{32}\.jpg$/.test(path))
       return Promise.reject(new Error('Invalid private image path'))

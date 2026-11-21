@@ -3,7 +3,7 @@ import { ref, reactive, watch, onScopeDispose } from 'vue'
 import { isAxiosError } from 'axios'
 import { useRouter } from 'vue-router'
 import { auth } from '../../shared/api/index.ts'
-import { setAccount } from '../../shared/lib/account.ts'
+import { setAccount, workspacePath } from '../../shared/lib/account.ts'
 import { errorMessage } from '../../shared/lib/presentation.js'
 import AppIcon from '../../shared/ui/AppIcon.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
@@ -52,6 +52,12 @@ async function prelogin() {
   try {
     const response = await auth.prelogin(form.username, form.password)
     if (disposed) return
+    if (response.data.authenticated === true && response.data.role === 'user') {
+      setAccount(response.data.username, 'user')
+      clearEnrollment()
+      await router.replace(workspacePath('user'))
+      return
+    }
     preToken.value = response.data.pre_token
     needsBind.value = !response.data.totp_bound
     secret.value = response.data.secret || ''
@@ -85,7 +91,7 @@ async function verify() {
     if (disposed) return
     setAccount(response.data.username || form.username, response.data.role || role.value)
     clearEnrollment()
-    router.replace('/dashboard')
+    await router.replace(workspacePath(response.data.role || role.value))
   } catch (failure) {
     const response = isAxiosError(failure) ? failure.response : undefined
     if (disposed) return
@@ -196,7 +202,7 @@ onScopeDispose(() => {
           <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
           <InlineNotice v-if="success" tone="success">{{ success }}</InlineNotice>
           <button v-glass="'clear'" class="button button--primary button--block" :disabled="busy">
-            {{ busy ? '正在提交…' : mode === 'register' ? '提交注册申请' : '继续验证' }}
+            {{ busy ? '正在提交…' : mode === 'register' ? '提交注册申请' : '登录' }}
             <AppIcon name="arrow" :size="17" />
           </button>
         </form>
