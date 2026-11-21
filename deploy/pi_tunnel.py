@@ -8,6 +8,29 @@ import argparse
 import ipaddress
 from pathlib import Path
 import subprocess
+import sys
+import time
+
+
+def run_tunnel(command, reconnect=False):
+    """Retry failed SSH sessions only while this foreground process is running."""
+    delay = 2
+    try:
+        while True:
+            # subprocess.call kills its child if Ctrl-C interrupts the wait.
+            returncode = subprocess.call(command)
+            # Include POSIX SIGINT and both representations of Windows CONTROL_C_EXIT.
+            if not reconnect or returncode in (0, 130, -2, -1073741510, 3221225786):
+                return returncode
+            print(
+                f"SSH exited ({returncode}); reconnecting in {delay}s. Ctrl-C to stop.",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+            delay = min(delay * 2, 15)
+    except KeyboardInterrupt:
+        return 130
 
 
 def main():
@@ -16,6 +39,11 @@ def main():
     parser.add_argument("--user", required=True)
     parser.add_argument("--identity", type=Path, required=True)
     parser.add_argument("--host-key-alias", default="smartlock.local")
+    parser.add_argument(
+        "--reconnect",
+        action="store_true",
+        help="Retry failed SSH sessions with a delay while this process is running",
+    )
     parser.add_argument(
         "--bind-address", help="Local LAN IP to use when a VPN/proxy selects the wrong route"
     )
@@ -70,7 +98,7 @@ def main():
     if args.bind_address:
         command.extend(["-b", str(address)])
     command.append(args.user + "@" + args.host)
-    raise SystemExit(subprocess.call(command))
+    raise SystemExit(run_tunnel(command, reconnect=args.reconnect))
 
 
 if __name__ == "__main__":

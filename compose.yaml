@@ -25,6 +25,7 @@ x-backend: &backend
 services:
   notifications:
     <<: *backend
+    profiles: [notifications]
     command: [flask, --app, run, deliver-alarms, --watch]
     depends_on:
       init: {condition: service_completed_successfully}

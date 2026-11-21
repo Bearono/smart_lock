@@ -16,6 +16,7 @@ def main():
         choices=[
             "check",
             "verify",
+            "stack",
             "web-dev",
             "web-build",
             "web-test",
@@ -24,10 +25,13 @@ def main():
             "package",
         ],
     )
-    args, extra = parser.parse_known_args()
+    parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    extra = args.arguments
     scripts = {
         "check": "deploy/check_repository.py",
         "verify": "deploy/verify.py",
+        "stack": "deploy/stack.py",
         "android-build": "apps/android/build_sdk.py",
         "android-test": "apps/android/test_jvm.py",
         "package": "deploy/package_release.py",

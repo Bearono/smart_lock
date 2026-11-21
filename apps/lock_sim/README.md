@@ -2,16 +2,22 @@
 
 独立服务模拟锁舌状态，使用独立密钥验证命令，持久记录命令 ID、到期时间及观测状态。支持正常、卡住和反馈丢失三种状态。所有结果明确标为 `SIMULATED`，不拥有签发开门授权的能力。
 
-从仓库根目录启动：
+电脑上的模拟锁由 `python manage.py stack up` 与 API、Web 一起启动，使用独立的 Compose 项目和 `lock_state` 数据卷。全新部署按[部署指南](../../deploy/README.md)准备证书及独立密钥，用 `python manage.py stack up --build` 构建镜像。服务启动后，从仓库根目录查询模拟锁状态：
 
 ```sh
-python deploy/init_local_tls.py
-python deploy/simulated_lock.py init
-docker compose -f compose.lock-sim.yaml up -d --build --wait
 python deploy/simulated_lock.py status
 ```
 
-默认绑定本机 HTTPS 19443。镜像指定 linux/arm64；x86 主机需要 ARM 仿真支持。设备通过 `remote_actuator.py` 连接，使用项目 CA 校验服务证书，独立密钥不与用户密码或设备登记口令共用。
+默认绑定本机 HTTPS 19443。镜像指定 linux/arm64，x86 主机需要 ARM 仿真支持。参考部署使用 `pi_tunnel.py --lock-simulator` 将 Pi 的本机 19443 转发至电脑。在 Pi 的 `deploy/.env` 中设置：
+
+```ini
+SMART_LOCK_ACTUATOR=remote-simulator
+SMART_LOCK_ALLOW_SIMULATED_ACTUATOR=true
+SMART_LOCK_SIMULATOR_URL=https://localhost:19443
+SMART_LOCK_SIMULATOR_SECRET_FILE=/path/to/simulator_key
+```
+
+将电脑上的 `instance/lock-sim/simulator_key` 安全复制到 Pi，并将示例路径改为设备服务账户可读的实际绝对路径。设备通过 `SMART_LOCK_CA_BUNDLE` 指向的项目 CA 校验服务证书。修改配置后重启 Pi 的 `smart-lock-device` 用户服务。
 
 ## 可视化面板
 

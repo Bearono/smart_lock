@@ -29,20 +29,21 @@ APK 支持 Android 8.0 及以上。当前发布包为调试签名的本地联调
 
 USB 模式需要保持手机连接，并在电脑执行 `adb reverse tcp:8443 tcp:8443`。局域网或远程访问需要部署可达的 HTTPS 入口，并使用与该部署证书匹配的客户端。参考部署仅监听电脑回环地址。
 
-## 启动后台
+## 启动电脑上的演示服务
 
-准备 Python 3.12 和 Docker Compose v2；Windows 使用 Docker Desktop 的 Linux 容器。按[开发指南](docs/development.md)安装 Python 依赖后，从仓库根目录执行：
+准备 Python 3.12 和支持 `--wait` 的 Docker Compose。Windows 使用 Docker Desktop 的 Linux 容器，x86 电脑需要支持运行 ARM64 镜像。按[开发指南](docs/development.md)安装 Python 依赖。全新部署在仓库根目录执行以下命令：
 
 ```sh
 python deploy/init_secrets.py
 python deploy/init_local_tls.py
-docker compose -f compose.yaml -f compose.tls.yaml up -d --build --wait backend web tls
+python deploy/simulated_lock.py init
+python manage.py stack up --build
 docker compose exec backend flask --app run create-admin --username operator
 ```
 
-浏览器访问 [https://localhost:8443](https://localhost:8443)。管理员密码由命令行交互设置，首次登录登记身份验证器。
+浏览器访问 [https://localhost:8443](https://localhost:8443)。管理员密码由命令行交互设置，首次登录登记身份验证器。电脑上常驻三个容器：API、提供网页与 HTTPS 的 Web 服务、独立的 ARM64 模拟门锁。数据库初始化任务完成后退出。
 
-完整运行还需按[部署指南](deploy/README.md)配置设备身份、树莓派、模型、模板和[模拟门锁](apps/lock_sim/README.md)。
+已有部署平时运行 `python manage.py stack up`，查看状态用 `python manage.py stack status`，结束演示用 `python manage.py stack stop`。升级前先备份，再用 `python manage.py stack up --build`。完整演示还需按[部署指南](deploy/README.md)配置设备身份、树莓派、模型、模板和 SSH 转发。[模拟门锁面板](apps/lock_sim/README.md)可单独打开。
 
 ## 仓库结构
 

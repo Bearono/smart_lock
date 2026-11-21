@@ -25,7 +25,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    restart: unless-stopped
+    restart: 'no'
     healthcheck:
       test: [CMD, python, -c, "import urllib.request,ssl; urllib.request.urlopen('https://localhost:5444/health/ready', context=ssl.create_default_context(cafile='/run/tls/ca.crt'), timeout=3)"]
       interval: 15s

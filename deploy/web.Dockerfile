@@ -5,5 +5,6 @@ RUN npm ci
 COPY apps/web/ ./
 RUN npm run build
 FROM nginx:stable-alpine
+RUN mkdir -p /etc/nginx/smartlock-listeners
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /src/dist /usr/share/nginx/html

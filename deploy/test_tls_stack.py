@@ -35,7 +35,8 @@ def verify(output, backend_image="smart-lock-backend:local", web_image="smart-lo
         for name in ("app_key", "jwt_key"):
             path = temporary / name
             path.write_text(secrets.token_hex(32), encoding="ascii")
-            path.chmod(0o600)
+            # The temporary directory is private; Compose bind-mounts these files for UID 10001.
+            path.chmod(0o444)
         override = {
             "services": {
                 name: {"image": backend_image} for name in ("init", "backend", "notifications")
@@ -61,6 +62,7 @@ def verify(output, backend_image="smart-lock-backend:local", web_image="smart-lo
         ]
         env = dict(
             os.environ,
+            COMPOSE_PROFILES="",
             SMART_LOCK_WEB_PORT="18080",
             SMART_LOCK_TLS_PORT="18444",
             SMART_LOCK_TLS_BIND_IP="127.0.0.1",
@@ -91,6 +93,11 @@ def verify(output, backend_image="smart-lock-backend:local", web_image="smart-lo
 
         try:
             compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "120")
+            check(
+                "only backend and web stay running by default",
+                set(compose("ps", "--status", "running", "--services").splitlines())
+                == {"backend", "web"},
+            )
             # Credentials exist only in this ephemeral database and process memory.
             seed = """from run import app
 from app import db
@@ -122,6 +129,11 @@ with app.app_context():
 
             response = get("/")
             check("trusted TLS certificate and frontend response", response.status_code == 200)
+            preview = session.get("http://127.0.0.1:18080/", timeout=15)
+            check(
+                "HTTP preview and HTTPS serve the same frontend",
+                preview.status_code == 200 and preview.content == response.content,
+            )
             check(
                 "TLS response security headers",
                 response.headers.get("X-Frame-Options") == "DENY"
