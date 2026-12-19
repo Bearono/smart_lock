@@ -10,6 +10,8 @@ from app.validation import text_field
 from app.models import AccessLog, GuestPass, UnlockToken, User
 from flask_jwt_extended import get_jwt_identity
 from datetime import datetime, timedelta
+from sqlalchemy import case
+import re
 import secrets
 import hashlib
 from . import mfa_bp
@@ -21,7 +23,11 @@ def create_guest_pass():
     """创建访客临时授权"""
     data = request.get_json() or {}
     device_id = text_field(data, "device_id", maximum=50)
-    guest_name = text_field(data, "guest_name", maximum=80, required=False)
+    guest_name = data.get("guest_name")
+    if isinstance(guest_name, str):
+        guest_name = guest_name.strip() or None
+    if guest_name is not None and (not isinstance(guest_name, str) or len(guest_name) > 80):
+        return jsonify(msg="Invalid guest name"), 400
     valid_hours = data.get("valid_hours", 24)
     max_uses = data.get("max_uses", 1)
 
@@ -66,11 +72,16 @@ def create_guest_pass():
 
 @mfa_bp.route("/mfa/guest/verify", methods=["POST"])
 def verify_guest_pass():
-    """验证访客授权码并开门"""
+    """Reserve one visit. A retry of the same exchange can only recover that visit."""
     data = request.get_json() or {}
     pass_code = data.get("pass_code")
     if not isinstance(pass_code, str) or not pass_code:
         return jsonify(msg="pass_code is required"), 400
+    exchange = data.get("exchange_id")
+    if exchange is not None and (
+        not isinstance(exchange, str) or not re.fullmatch(r"[a-f0-9]{32}", exchange)
+    ):
+        return jsonify(msg="Invalid exchange_id"), 400
 
     pass_hash = hashlib.sha256(pass_code.encode()).hexdigest()
     guest_pass = GuestPass.query.filter_by(pass_code=pass_hash, is_active=True).first()
@@ -86,47 +97,71 @@ def verify_guest_pass():
     if now < guest_pass.valid_from or now > guest_pass.valid_until:
         return jsonify({"msg": "Pass code expired"}), 401
 
-    # 检查使用次数
-    if guest_pass.used_count >= guest_pass.max_uses:
-        return jsonify({"msg": "Pass code usage limit reached"}), 401
-
+    # The update serializes parallel reservations on the pass. An existing exchange
+    # holds its original allowance even when the pass has no unreserved visits left.
+    reservation = (
+        hashlib.sha256(f"{pass_hash}:{exchange}".encode()).hexdigest() if exchange else None
+    )
+    existing = (
+        UnlockToken.query.filter_by(guest_exchange_id=reservation).exists()
+        if reservation
+        else db.false()
+    )
     claimed = GuestPass.query.filter(
         GuestPass.id == guest_pass.id,
         GuestPass.is_active.is_(True),
         GuestPass.valid_from <= now,
         GuestPass.valid_until > now,
-        GuestPass.used_count < GuestPass.max_uses,
-    ).update({GuestPass.used_count: GuestPass.used_count + 1}, synchronize_session=False)
+        db.or_(GuestPass.used_count < GuestPass.max_uses, existing),
+    ).update(
+        {
+            GuestPass.used_count: case(
+                (existing, GuestPass.used_count), else_=GuestPass.used_count + 1
+            )
+        },
+        synchronize_session=False,
+    )
     if not claimed:
         db.session.rollback()
-        return jsonify(msg="Guest pass expired, revoked or exhausted"), 409
-
-    # 签发开门令牌
-    token = secrets.token_urlsafe(64)
-    unlock_token = UnlockToken(
-        token=token,
-        user_id=guest_pass.created_by,
-        request_id=f"guest_{guest_pass.id}",
-        device_id=guest_pass.device_id,
-        expires_at=datetime.now() + timedelta(seconds=60),
+        return jsonify(msg="Pass code usage limit reached"), 401
+    expiry = min(now + timedelta(seconds=60), guest_pass.valid_until)
+    credential = (
+        UnlockToken.query.filter_by(guest_exchange_id=reservation).with_for_update().first()
+        if reservation
+        else None
     )
-    db.session.add(unlock_token)
-
-    # 记录访问日志
-    log = AccessLog(
-        action="GUEST_TOKEN_ISSUED",
-        username=guest_pass.guest_name or "Guest",
-        device_id=guest_pass.device_id,
-    )
-    db.session.add(log)
+    if credential is None:
+        credential = UnlockToken(
+            token=secrets.token_urlsafe(64),
+            guest_exchange_id=reservation,
+            user_id=guest_pass.created_by,
+            request_id=f"guest_{guest_pass.id}",
+            device_id=guest_pass.device_id,
+            expires_at=expiry,
+        )
+        db.session.add(credential)
+        db.session.add(
+            AccessLog(
+                action="GUEST_TOKEN_ISSUED",
+                username=guest_pass.guest_name or "Guest",
+                device_id=guest_pass.device_id,
+            )
+        )
+    elif credential.is_used and not credential.command_id:
+        db.session.rollback()
+        return jsonify(msg="Guest authorization revoked"), 403
+    elif not credential.is_used and credential.expires_at <= now:
+        credential.token = secrets.token_urlsafe(64)
+        credential.expires_at = expiry
     db.session.commit()
 
     return jsonify(
         {
             "msg": "Guest pass verified",
-            "unlock_token": token,
+            "unlock_token": credential.token,
+            "command_id": credential.command_id,
             "device_id": guest_pass.device_id,
-            "expires_in": 60,
+            "expires_in": max(0, int((credential.expires_at - now).total_seconds())),
         }
     ), 200
 

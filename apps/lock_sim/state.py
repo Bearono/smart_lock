@@ -35,6 +35,8 @@ class StateStore:
                 column[1] for column in db.execute("PRAGMA table_info(commands)")
             }:
                 db.execute("ALTER TABLE commands ADD COLUMN executed_at REAL")
+            if "collected_at" not in {row[1] for row in db.execute("PRAGMA table_info(commands)")}:
+                db.execute("ALTER TABLE commands ADD COLUMN collected_at REAL")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires REAL NOT NULL)"
             )
@@ -53,12 +55,13 @@ class StateStore:
             state = "LOCKED"
         db.execute("UPDATE bolt SET state=?,relock_at=NULL WHERE id=1", (state,))
         db.execute(
-            "INSERT INTO commands (id,target,expires,observed,executed_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO commands (id,target,expires,observed,executed_at,collected_at) VALUES (?,?,?,?,?,?)",
             (
                 uuid.uuid4().hex,
                 "LOCKED",
                 now,
                 "UNKNOWN" if fault == "feedback_lost" else state,
+                now,
                 now,
             ),
         )
@@ -109,6 +112,37 @@ class StateStore:
             )
         return result
 
+    def receipt(self, identity):
+        if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity):
+            raise ValueError("Invalid command identity")
+        with self.connect() as db, db:
+            # Wait for any already-running actuation to commit before reporting absence.
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT target,observed,executed_at FROM commands WHERE id=?", (identity,)
+            ).fetchone()
+        return None if row is None else self._receipt(identity, *row)
+
+    def confirm_receipt(self, identity):
+        if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity):
+            raise ValueError("Invalid command identity")
+        with self.connect() as db, db:
+            db.execute(
+                "UPDATE commands SET collected_at=? WHERE id=? AND collected_at IS NULL",
+                (self.clock(), identity),
+            )
+
+    @staticmethod
+    def _receipt(identity, target, observed, executed_at):
+        return {
+            "id": identity,
+            "target_status": target,
+            "reported_status": observed,
+            "execution_mode": "SIMULATED",
+            "executed_at": executed_at,
+            "status": "executed" if observed == target else "failed",
+        }
+
     def execute(self, command):
         identity, target, expires = (
             command.get(key) for key in ("id", "target_status", "expires_at")
@@ -131,12 +165,12 @@ class StateStore:
             if executed_at >= expires:
                 raise ValueError("Command expired while waiting for simulated actuator")
             previous = db.execute(
-                "SELECT target,expires,observed FROM commands WHERE id=?", (identity,)
+                "SELECT target,expires,observed,executed_at FROM commands WHERE id=?", (identity,)
             ).fetchone()
             if previous:
                 if previous[:2] != (target, expires):
                     raise ValueError("Command identity reused with different content")
-                observed = previous[2]
+                observed, executed_at = previous[2:]
             else:
                 state, fault = db.execute("SELECT state,fault FROM bolt WHERE id=1").fetchone()
                 if fault != "jammed":
@@ -148,13 +182,8 @@ class StateStore:
                     "INSERT INTO commands (id,target,expires,observed,executed_at) VALUES (?,?,?,?,?)",
                     (identity, target, expires, observed, executed_at),
                 )
-                db.execute("DELETE FROM commands WHERE expires < ?", (now - 86400,))
-        return {
-            "id": identity,
-            "reported_status": observed,
-            "execution_mode": "SIMULATED",
-            "status": "executed" if observed == target else "failed",
-        }
+                db.execute("DELETE FROM commands WHERE collected_at < ?", (now - 86400,))
+        return self._receipt(identity, target, observed, executed_at)
 
     def set_fault(self, fault):
         if fault not in MODES:

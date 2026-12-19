@@ -3,9 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { auth } from '../../shared/api'
 import { portal, type Overview } from '../../shared/api/portal'
-import { account, clearAccount } from '../../shared/lib/account'
+import { account, clearAccount, newPasswordError } from '../../shared/lib/account'
 import { useResource } from '../../shared/lib/useResource'
-import { enrollmentLabel } from '../../shared/lib/passage'
+import { enrollmentSummary } from '../../shared/lib/passage'
 import { errorMessage } from '../../shared/lib/presentation'
 import PageHeading from '../../shared/ui/PageHeading.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
@@ -22,18 +22,19 @@ const currentPassword = ref(''),
 const registering = ref(false),
   enrollError = ref(''),
   feedback = ref('')
-async function requestEnrollment(deviceId?: string) {
+async function updateEnrollment(deviceId?: string, requestRef?: string | null) {
   if (registering.value) return
   registering.value = true
   enrollError.value = ''
   feedback.value = ''
   try {
-    await portal.requestEnrollment(deviceId)
-    feedback.value = '已提交登记申请'
-    await overview.load()
+    if (requestRef) await portal.cancelEnrollment(requestRef, deviceId)
+    else await portal.requestEnrollment(deviceId)
+    feedback.value = requestRef ? '已撤回登记申请' : '已提交登记申请'
   } catch (failure) {
     enrollError.value = errorMessage(failure, '申请未确认，请刷新后查看')
   } finally {
+    await overview.load()
     registering.value = false
   }
 }
@@ -44,10 +45,8 @@ async function changePassword() {
     passwordError.value = '两次新密码不一致'
     return
   }
-  if (password.value.length < 12 || new TextEncoder().encode(password.value).length > 72) {
-    passwordError.value = '新密码至少 12 个字符，最多 72 字节'
-    return
-  }
+  passwordError.value = newPasswordError(password.value)
+  if (passwordError.value) return
   busy.value = true
   try {
     await auth.changePassword(
@@ -91,36 +90,47 @@ onMounted(() => {
         >
           <div>
             <h3>{{ door.display_name || door.device_id }}</h3>
-            <p class="subtext">
-              {{ door.enrolled ? '人脸已登记' : '尚未登记' }}
-              <template
-                v-if="['requested', 'capturing', 'failed'].includes(door.enrollment_status)"
-              >
-                · {{ enrollmentLabel(door.enrollment_status) }}
-              </template>
-            </p>
+            <p class="subtext">{{ enrollmentSummary(door) }}</p>
           </div>
           <button
+            v-if="door.request_ref"
             class="button button--small"
-            :disabled="registering || ['requested', 'capturing'].includes(door.enrollment_status)"
-            @click="requestEnrollment(door.device_id)"
+            :disabled="registering"
+            @click="updateEnrollment(door.device_id, door.request_ref)"
           >
-            {{ door.enrolled ? '申请更新' : '申请登记' }}
+            撤回申请
+          </button>
+          <button
+            v-else
+            class="button button--small"
+            :disabled="
+              door.enabled === false ||
+              registering ||
+              ['requested', 'capturing', 'activating'].includes(door.enrollment_status)
+            "
+            @click="updateEnrollment(door.device_id)"
+          >
+            {{ door.enabled === false ? '设备未启用' : door.enrolled ? '申请更新' : '申请登记' }}
           </button>
         </div>
         <div
           v-if="
-            !overview.loading.value && !overview.error.value && !overview.data.value.doors.length
+            !overview.loading.value &&
+            !overview.error.value &&
+            (!overview.data.value.doors.length || overview.data.value.pending_request)
           "
           class="device-grant-row"
         >
           <span>{{ overview.data.value.pending_request ? '登记申请待处理' : '尚未登记人脸' }}</span>
           <button
             class="button"
-            :disabled="registering || overview.data.value.pending_request"
-            @click="requestEnrollment()"
+            :disabled="
+              registering ||
+              (overview.data.value.pending_request && !overview.data.value.request_ref)
+            "
+            @click="updateEnrollment(undefined, overview.data.value.request_ref)"
           >
-            申请登记
+            {{ overview.data.value.pending_request ? '撤回申请' : '申请登记' }}
           </button>
         </div>
       </div>

@@ -3,7 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
-import tempfile
+import re
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -39,28 +39,63 @@ def unprotect(content, filename, device_id):
         raise CredentialStorageError("Media storage authentication failed") from exc
 
 
-def migrate_media():
-    from app.models import MediaAsset
-
+def legacy_path(filename):
+    if not re.fullmatch(r"[a-f0-9]{32}\.jpg", filename):
+        raise ValueError("Unexpected media filename; manual review required")
     root = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
-    for asset in MediaAsset.query.yield_per(100):
-        path = root / asset.filename
-        if path.is_symlink() or path.resolve().parent != root:
-            raise ValueError("Invalid media path during migration")
+    path = root / filename
+    if path.is_symlink() or path.resolve().parent != root:
+        raise ValueError("Media path escapes configured storage")
+    return path
+
+
+def read_asset(asset):
+    ciphertext = asset.encrypted_content
+    if ciphertext is None:
+        ciphertext = legacy_path(asset.filename).read_bytes()
+    return unprotect(ciphertext, asset.filename, asset.device_id)
+
+
+def migrate_media():
+    """Import old files while keeping originals until the database commit succeeds."""
+    from app.models import MediaAsset
+    from app.extensions import db
+
+    for asset in MediaAsset.query.filter(MediaAsset.encrypted_content.is_(None)).yield_per(50):
+        path = legacy_path(asset.filename)
         if not path.is_file():
-            continue
+            raise ValueError(
+                f"Referenced legacy snapshot missing; restore its media directory: {asset.filename}"
+            )
         content = path.read_bytes()
         if content.startswith(MAGIC):
             unprotect(content, asset.filename, asset.device_id)
+            asset.encrypted_content = content
+        else:
+            asset.encrypted_content = protect(content, asset.filename, asset.device_id)
+        db.session.flush()
+
+
+def legacy_files():
+    root = Path(current_app.config["UPLOAD_FOLDER"])
+    if root.is_dir():
+        for path in root.iterdir():
+            if re.fullmatch(r"[a-f0-9]{32}\.jpg", path.name):
+                yield legacy_path(path.name)
+
+
+def clean_legacy_files():
+    """After commit, remove only verified copies of assets in this database."""
+    from app.models import MediaAsset
+    from app.extensions import db
+
+    for path in legacy_files():
+        asset = db.session.get(MediaAsset, path.name)
+        if asset is None or asset.encrypted_content is None:
             continue
-        # Atomic replacement makes an interrupted offline upgrade safe to rerun.
-        descriptor, name = tempfile.mkstemp(prefix=".media-upgrade-", dir=root)
-        temporary = Path(name)
-        try:
-            with os.fdopen(descriptor, "wb") as output:
-                output.write(protect(content, asset.filename, asset.device_id))
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        previous = path.read_bytes()
+        content = asset.encrypted_content
+        if previous == content or previous == unprotect(content, asset.filename, asset.device_id):
+            path.unlink(missing_ok=True)
+        else:
+            raise ValueError("Legacy snapshot differs from its database copy")

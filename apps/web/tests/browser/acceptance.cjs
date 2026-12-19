@@ -12,6 +12,7 @@ const door = {
   camera_status: 'ONLINE',
   actuator_status: 'AVAILABLE',
   execution_mode: 'SIMULATED',
+  enabled: true,
   is_online: true,
   last_update: '2026-11-10T12:00:00Z'
 }
@@ -27,8 +28,12 @@ async function fixture(page, role) {
   const state = {
     session: false,
     pending: false,
+    activating: false,
     enrolled: false,
     granted: true,
+    online: true,
+    lockedBinding: false,
+    stage: 'waiting',
     preview: true,
     state: true,
     empty: false,
@@ -78,7 +83,7 @@ async function fixture(page, role) {
     }
     if (p === '/api/resident/overview')
       return reply({
-        pending_request: state.pending,
+        pending_request: false,
         doors: state.empty
           ? []
           : [
@@ -86,6 +91,7 @@ async function fixture(page, role) {
                 ...door,
                 granted: state.granted,
                 enrolled: state.enrolled,
+                request_ref: state.pending ? 'fixture-request' : null,
                 enrollment_status: state.pending ? 'requested' : 'none'
               }
             ]
@@ -101,7 +107,8 @@ async function fixture(page, role) {
         total: state.empty ? 0 : 1,
         per_page: 20
       })
-    if (p === '/api/device/status') return reply(state.empty ? [] : [door])
+    if (p === '/api/device/status')
+      return reply(state.empty ? [] : [{ ...door, is_online: state.online }])
     if (p === '/api/admin/enrollments')
       return reply({
         items: state.empty
@@ -110,13 +117,30 @@ async function fixture(page, role) {
               {
                 user_id: 2,
                 username: 'qa_resident',
-                device_id: null,
-                status: state.enrolled ? 'completed' : 'requested',
+                device_id: door.device_id,
+                status: state.enrolled
+                  ? 'completed'
+                  : state.activating
+                    ? 'activating'
+                    : 'requested',
+                resume_attempt: state.activating ? 'fixture-activation' : null,
                 enrolled: state.enrolled
               }
             ]
       })
     if (p === '/api/admin/enrollments/start') {
+      const body = req.postDataJSON()
+      assert.equal(body.device_id, door.device_id)
+      if (!state.activating) {
+        assert.equal(body.resume_attempt, undefined)
+        state.activating = true
+        return reply(
+          { msg: 'Camera enrollment was not confirmed; check the camera and retry' },
+          503
+        )
+      }
+      assert.equal(body.resume_attempt, 'fixture-activation')
+      state.activating = false
       state.enrolled = true
       return reply({ status: 'completed' })
     }
@@ -135,7 +159,10 @@ async function fixture(page, role) {
             ]
       )
     if (p === '/api/admin/users/2/devices')
-      return reply({ device_ids: state.granted ? [door.device_id] : [] })
+      return reply({
+        device_ids: state.granted ? [door.device_id] : [],
+        has_locked_binding: state.lockedBinding
+      })
     if (p === '/api/admin/users/2/devices/qa_front') {
       state.granted = req.postDataJSON().granted
       return reply({})
@@ -144,7 +171,7 @@ async function fixture(page, role) {
     if (p === '/api/lock/history') return reply({ data: [], total: 0 })
     if (p.endsWith('/demo'))
       return state.state
-        ? reply({ ...door, stage: 'waiting', observed_at: new Date().toISOString() })
+        ? reply({ ...door, stage: state.stage, observed_at: new Date().toISOString() })
         : reply({}, 503)
     if (p.endsWith('/preview'))
       return state.preview
@@ -170,7 +197,8 @@ async function fixture(page, role) {
         controls: [],
         storage: { sessions: 1, receipts: 1, commands: 1 },
         limitations: [],
-        verification: null
+        verification: null,
+        verification_status: 'missing'
       })
     state.errors.push(p)
     return reply({ msg: 'Unexpected fixture route' }, 500)
@@ -186,6 +214,12 @@ async function login(page, role) {
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   if (role === 'admin') {
+    await page.getByLabel('身份验证器验证码', { exact: true }).waitFor()
+    await page.reload()
+    await page.getByText('上次身份验证已中断，请重新输入账号密码。').waitFor()
+    await page.getByLabel('用户名', { exact: true }).fill('qa_operator')
+    await page.getByLabel('密码', { exact: true }).fill('fixture-password')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
     await page.getByLabel('身份验证器验证码', { exact: true }).fill('123456')
     await page.getByRole('button', { name: '确认登录' }).click()
   }
@@ -214,6 +248,8 @@ async function run() {
         page = await context.newPage()
       const state = await fixture(page, role)
       await login(page, role)
+      await page.goto(base)
+      await page.waitForURL('**/' + (role === 'admin' ? 'admin' : 'resident'))
       const routes =
         role === 'admin'
           ? [
@@ -236,16 +272,32 @@ async function run() {
         await page.goto(base + '/resident/profile')
         await page.getByRole('button', { name: '申请登记', exact: true }).click()
         await page.getByText('已提交登记申请', { exact: true }).waitFor()
+        await page.getByRole('button', { name: '撤回申请' }).waitFor()
+        assert.equal(await page.getByRole('button', { name: '申请登记' }).count(), 0)
       } else {
         await page.goto(base + '/resident')
         await page.waitForURL('**/admin')
         await page.getByRole('link', { name: /qa_resident/ }).click()
         await page.getByRole('heading', { name: '现场人脸登记' }).waitFor()
+        assert.equal(
+          await page.getByRole('button', { name: '解除该用户的设备认证锁定' }).count(),
+          0
+        )
         await page.getByRole('button', { name: '确认身份并开始采集' }).click()
-        await page.getByText('现场采集请求已处理').waitFor()
+        const resume = page.getByRole('button', { name: '重新确认激活' })
+        await resume.waitFor()
+        assert.ok(await page.getByRole('button', { name: '关联设备已有模板' }).isDisabled())
+        await resume.click()
+        await page.getByText('人脸登记已完成').waitFor()
         await page.getByRole('button', { name: '撤销权限' }).click()
         await page.getByRole('button', { name: '授予权限' }).waitFor()
         await page.goto(base + '/admin/devices')
+        state.online = false
+        await page.getByRole('button', { name: '刷新', exact: true }).click()
+        await page.getByText('设备离线', { exact: true }).waitFor()
+        assert.equal(await page.getByText('未知', { exact: true }).count(), 3)
+        assert.equal(await page.getByText('已锁', { exact: true }).count(), 0)
+        state.online = true
         await page.getByRole('button', { name: '最近通行' }).click()
         await page.getByRole('dialog').getByText('模拟锁已解锁').waitFor()
         await page.goto(base + '/admin/demo')
@@ -258,11 +310,16 @@ async function run() {
         assert.equal(await page.locator('.live-frame img').count(), 0)
         state.preview = true
         state.state = true
+        state.stage = 'awaiting_departure'
+        await page.getByText('请离开画面一秒后重新入镜').waitFor()
+        state.stage = 'waiting'
         await page.getByRole('img', { name: '门口实时画面' }).waitFor()
       }
       for (const width of [320, 390, 768, 1280, 1440]) {
         for (const route of routes) {
           await view(page, route, width)
+          if (route === '/admin/residents')
+            assert.equal(await page.getByRole('columnheader').count(), 4)
           if (route === '/admin/demo') {
             await page.getByRole('img', { name: '门口实时画面' }).waitFor()
             if (width === 390 || width === 1440) {

@@ -1,6 +1,9 @@
 """Data contracts and versioned security boundaries for the home experience."""
 
 from concurrent.futures import ThreadPoolExecutor
+import base64
+from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -8,6 +11,7 @@ import time
 import unittest
 from unittest.mock import patch, Mock
 import requests
+from PIL import Image
 from flask_jwt_extended import create_access_token
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -190,6 +194,42 @@ class HomeContractsTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 502)
         with self.app.app_context():
             self.assertEqual(AccessLog.query.count(), 0)
+
+    def test_diagnostic_cli_reads_new_encrypted_snapshot_without_a_media_file(self):
+        from app.media_ingest import save_snapshot_image
+
+        self.provision_camera()
+        image = BytesIO()
+        Image.new("RGB", (12, 8), (34, 56, 78)).save(image, format="JPEG")
+
+        def upload(url, **kwargs):
+            self.assertEqual(url, "https://camera.invalid/diagnostics/capture")
+            self.assertFalse(kwargs["allow_redirects"])
+            with self.app.app_context():
+                path = save_snapshot_image(
+                    base64.b64encode(image.getvalue()).decode(), device_id="test_device"
+                )
+                db.session.commit()
+            return Mock(
+                status_code=200, json=lambda: {"status": "image_sent", "info": {"snapshot": path}}
+            )
+
+        with (
+            self.app.app_context(),
+            patch("app.camera_capture.requests.post", side_effect=upload),
+        ):
+            result = self.app.test_cli_runner().invoke(
+                args=["diagnose-camera", "capture", "test_device"]
+            )
+            self.assertEqual(result.exit_code, 0, result.output)
+            reply = json.loads(result.output)
+            data = base64.b64decode(reply["image64"], validate=True)
+            self.assertEqual(Image.open(BytesIO(data)).size, (12, 8))
+            filename = reply["snapshot"].rsplit("/", 1)[1]
+            self.assertNotEqual(db.session.get(MediaAsset, filename).encrypted_content, data)
+            self.assertFalse((Path(self.app.config["UPLOAD_FOLDER"]) / filename).exists())
+        result = self.client.get(reply["snapshot"], headers=self.headers["operator"])
+        self.assertEqual(result.data, data)
 
     def test_capture_timeout_and_invalid_reply_do_not_retry(self):
         self.provision_camera()
@@ -435,6 +475,9 @@ class HomeContractsTests(unittest.TestCase):
 
         path = Path(self.tmp.name) / "report.json"
         self.app.config["SECURITY_REPORT_PATH"] = str(path)
+        built = path.with_suffix(".sha256")
+        self.app.config["BUILD_DIGEST_PATH"] = str(built)
+        built.write_text("b" * 64)
         fields = dict(
             created_at="2026-10-08T00:00:00Z",
             scope="software",
@@ -448,7 +491,21 @@ class HomeContractsTests(unittest.TestCase):
         path.write_text(json.dumps(fields))
         result = self.client.get("/api/admin/security/evidence", headers=self.headers["operator"])
         self.assertEqual(result.json["verification"]["checks"][0]["exit_code"], 0)
+        self.assertEqual(result.json["verification_status"], "passed")
         self.assertNotIn("must not appear", result.get_data(as_text=True))
+        built.write_text("c" * 64)
+        mismatch = self.client.get(
+            "/api/admin/security/evidence", headers=self.headers["operator"]
+        ).json
+        self.assertEqual(mismatch["verification_status"], "mismatch")
+        self.assertFalse(mismatch["verification"]["passed"])
+        built.unlink()
+        self.assertEqual(
+            self.client.get("/api/admin/security/evidence", headers=self.headers["operator"]).json[
+                "verification_status"
+            ],
+            "unidentified",
+        )
         path.write_text("{broken")
         self.assertIsNone(
             self.client.get("/api/admin/security/evidence", headers=self.headers["operator"]).json[

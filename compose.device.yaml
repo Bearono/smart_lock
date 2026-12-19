@@ -7,6 +7,7 @@ services:
       dockerfile: deploy/device.Dockerfile
     environment:
       SMART_LOCK_ENV: production
+      SMART_LOCK_ENTRY_MODE: ${SMART_LOCK_ENTRY_MODE:-automatic}
       SMART_LOCK_DEVICE_ID: ${SMART_LOCK_DEVICE_ID:?Set device ID}
       BACKEND_URL: ${BACKEND_URL:?Set HTTPS backend URL}
       SMART_LOCK_CA_BUNDLE: /run/tls/ca.crt

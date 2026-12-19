@@ -8,7 +8,7 @@
 
 ```sh
 python deploy/init_secrets.py
-python deploy/init_local_tls.py
+python deploy/init_local_tls.py --host lock-sim
 python deploy/simulated_lock.py init
 python manage.py stack up --build
 docker compose exec backend flask --app run create-admin --username operator
@@ -26,26 +26,39 @@ python manage.py stack status
 python manage.py stack stop
 ```
 
-`smart-lock` 项目运行 `backend` 和 `web`，数据库任务 `init` 完成后以状态码 0 退出。`smart-lock-arm-simulator` 项目运行 `lock-sim`。停止演示会保留两组数据卷，分别存放业务数据和模拟锁状态。邮件投递为可选服务，需要时配置 SMTP，并在电脑服务启动后运行 `docker compose --profile notifications up -d --no-deps notifications`。
+`smart-lock` 项目运行 `backend` 和 `web`，数据库任务 `init` 完成后以状态码 0 退出。`smart-lock-arm-simulator` 项目运行 `lock-sim`。停止演示会保留两组数据卷，分别存放业务数据和模拟锁状态。需要邮件通知时，在运行 Compose 的环境中设置 `SMTP_SERVER`、`SMTP_PORT`、`SENDER_EMAIL`、`SENDER_PASSWORD` 和 `RECEIVER_EMAIL`。默认端口为 465，使用 TLS 并验证服务器证书。配置更新后运行 `docker compose -f compose.yaml -f compose.tls.yaml --profile notifications up -d backend notifications`，让新配置同时到达写入告警的后台和投递进程。
+
+管理页的“安全证据”显示当前镜像对应的验收状态。运行 `python manage.py verify` 后，Compose 从 `releases/verification/public` 只读挂载公开摘要，并与镜像构建时计算的源码指纹核对。使用自定义输出目录时，将 `SMART_LOCK_VERIFICATION_DIR` 指向该目录后再启动 Compose；交付源码包内已有证据时可设为 `./verification`。验收与镜像需来自同一份源码。
+
+现有本地 CA 签发的服务器证书可在到期前续签。下面的命令在新的受控目录生成公开证书，沿用既有服务器密钥、主机名及 CA。核对 `manifest.json`，在测试环境验证 HTTPS 后，维护窗口内备份并替换 `server.crt`，重新创建 Web 容器，使单文件挂载读取新证书。使用同一 CA 的手机和设备继续信任原证书链。
+
+```sh
+python deploy/repair_local_tls.py --ca-cert deploy/tls/ca.crt --ca-key deploy/tls/ca.key --certificate deploy/tls/server.crt --renew-leaf-days 90 --output releases/tls-renewal
+```
 
 API 不单独暴露宿主机端口；入口只绑定回环地址。后端以非 root 身份运行，文件系统只读，业务数据保存在 `data` 卷。`/health/live` 检查进程，`/health/ready` 检查数据库结构；设备在线情况以有效心跳为准。
 
 ## 账户与设备
 
-注册账户需要管理员审批，并单独授予设备权限：
+首次接入一扇门时，在电脑上登记设备地址，按提示设置该设备的独立口令。对已登记的设备再次执行此命令会轮换口令，并使现有设备会话、访客凭证和待执行授权失效。
 
 ```sh
 docker compose exec backend flask --app run provision-device --device-id door_01 --service-url https://host.docker.internal:15443
+```
+
+住户注册后，管理员在“住户与权限”中批准账户，再授予对应门的权限。运维人员也可以用以下命令授予已批准的 `alice` 对 `door_01` 的权限。仅有门权限的住户仍需完成人脸登记才能刷脸通行。
+
+```sh
 docker compose exec backend flask --app run grant-device --username alice --device-id door_01
 ```
 
-示例地址对应下文的 Docker Desktop 与 Pi SSH 转发部署；直接连接设备时填写后端可达且与设备证书匹配的 HTTPS 地址。设备口令至少 32 字节，应独立随机生成。设备端通过 `SMART_LOCK_DEVICE_PASSWORD_FILE` 读取同一口令。服务地址和证书 SAN 必须一致；设备只接受带签名的后端指令。设备权限、用户认证绑定与设备协议凭据分别管理。
+示例地址对应下文的 Docker Desktop 与 Pi SSH 转发部署。设备口令至少 32 字节，应独立随机生成。设备端通过 `SMART_LOCK_DEVICE_PASSWORD_FILE` 读取同一口令。使用其他 HTTPS 入口时，先确认后台容器可达，然后按证书 SAN 中的主机名或 IP 登记地址。
 
 授权撤销使用 `grant-device --revoke`；账户恢复使用 `recover-account`，密码始终交互输入。密钥轮换、撤权和密码变更会作废相关会话与授权，具体规则见[安全基线](../docs/security.md)。
 
 ## 树莓派 CSI 服务
 
-原生服务使用系统 Picamera2、OpenCV 和 NumPy，不将通用 pip 包安装进系统 Python：
+在树莓派上以运行服务的普通用户登录，在仓库根目录执行以下命令。把 `SERVICE_USER` 换成该账户名；仅第一条需要 sudo。服务安装路径须为绝对路径，目录名使用英文字母、数字、连字符、下划线或句点。
 
 ```sh
 sudo python3 deploy/pi_dependencies.py --linger-user SERVICE_USER
@@ -67,17 +80,25 @@ python3 deploy/pi_native.py check-runtime
 | `SMART_LOCK_TEMPLATES_DIR`        | 已登记人脸模板目录        |
 | `SMART_LOCK_CAMERA_BACKEND`       | `picamera2`               |
 
-为服务提供 `deploy/tls/pi-native.crt`、`pi-native.key` 和 CA 公钥，证书 SAN 必须覆盖后端实际访问的地址。设备不保存 CA 私钥。现有证书升级可用 `repair_local_tls.py` 检查并生成独立修复副本；该工具不会直接覆盖在线证书。
+在电脑的仓库运行 `python deploy/issue_device_tls.py --host host.docker.internal` 为下述隧道拓扑签发设备证书。将生成的 `device.crt`、`device.key` 和现有 `ca.crt` 放到 Pi 的 `deploy/tls/`，服务账户持有设备私钥并设置为 `0600`。CA 私钥留在签发主机。已有 CSI 部署优先加载 `pi-native.crt` 和 `pi-native.key`，升级时须成对保留。
+
+先按下节准备模型，创建服务账户可写的模板与设备状态目录，把上表中的文件和目录写成绝对路径，并运行 `chmod 600 deploy/.env`。首次安装和升级使用同一命令，安装器都会重启服务以加载当前版本。
 
 ```sh
 python3 deploy/pi_native.py install-service
 systemctl --user status smart-lock-device
 journalctl --user -u smart-lock-device --no-pager -n 50
+curl --fail --noproxy '*' --cacert deploy/tls/ca.crt --resolve host.docker.internal:5443:127.0.0.1 https://host.docker.internal:5443/health/ready
 ```
 
-原生服务监听 `127.0.0.1:5443`，单 worker、双线程，串行使用相机和模型；退出时释放相机。参考拓扑中，电脑与 Pi 通过 SSH 转发连接：
+就绪检查验证设备的软件、模型和模板。空模板目录返回 `status=ok, scope=enrollment`，此时可登记首位住户。随后在管理后台“设备”查看摄像头心跳，在“门口实况”确认有新画面。原生服务仅监听 Pi 的 `127.0.0.1:5443`，电脑按下文建立 SSH 转发后才能访问；单独更换证书或填写 Pi 的局域网 IP 无法建立连接。
+
+首次连接时，在电脑用 `ssh-keygen -t ed25519 -f PATH_TO_PRIVATE_KEY` 创建专用密钥。通过 Raspberry Pi Imager 的 SSH 公钥配置，或通过已可信的本地登录，将对应的 `.pub` 公钥加入 Pi 服务账户的 `~/.ssh/authorized_keys`。该目录设为 `0700`，文件设为 `0600`。若私钥设有口令，请先用本机 SSH agent 加载。
+
+在 Pi 的可信终端运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`，记下主机密钥指纹。在电脑首次交互连接时逐字核对指纹，确认后退出。随后开启隧道，脚本会使用同一主机别名严格校验身份：
 
 ```sh
+ssh -i PATH_TO_PRIVATE_KEY -o IdentitiesOnly=yes -o HostKeyAlias=smartlock.local -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=ask SERVICE_USER@PI_ADDRESS
 python deploy/pi_tunnel.py --host PI_ADDRESS --user SERVICE_USER --identity PATH_TO_PRIVATE_KEY --lock-simulator
 ```
 
@@ -86,6 +107,18 @@ python deploy/pi_tunnel.py --host PI_ADDRESS --user SERVICE_USER --identity PATH
 演示时若需在 Pi 重启后自动重连，可在上述命令后加 `--reconnect`。SSH 失败退出后按 2、4、8、15 秒的间隔重试，之后每 15 秒重试一次；仍严格验证主机密钥。按 Ctrl+C 退出。重试仅在此进程保持运行时有效，不创建计划任务或开机启动项；关闭窗口或电脑重启后需手动重新运行命令。
 
 模拟锁通过独立签名请求和 HTTPS 连接，配置及 Pi 端执行器变量见 [ARM64 模拟门锁](../apps/lock_sim/README.md)。手机安装和 USB 转发见 [Android 指南](../apps/android/README.md)。
+
+### 相机联调模式
+
+要单独检查相机取景和样本识别，在 Pi 的 `deploy/.env` 设置 `SMART_LOCK_ENTRY_MODE=diagnostic`，重启 `smart-lock-device`。USB 部署使用同一变量并重新执行设备的 Compose 启动命令。管理演示页会显示“相机联调”。此模式只保留相机采样、观测和通信，停用自主识别、模板登记和门锁执行器。模拟锁先前启动的复锁计时仍独立运行。
+
+CSI 部署可在电脑另开终端启动拍照台。以下示例沿用前文的 SSH 主机别名；替换设备 ID、已登记模板的住户名、SSH 目标、私钥路径和 Pi 上的仓库绝对路径。原来的隧道窗口保持运行。
+
+```sh
+python deploy/device_console.py --device-id door_01 --expected-user alice --ssh-target SERVICE_USER@PI_ADDRESS --ssh-key PATH_TO_PRIVATE_KEY --ssh-host-alias smartlock.local --remote-root /path/to/smart-lock
+```
+
+在电脑打开 [相机联调台](http://127.0.0.1:18765)，选择样本类型，自己点击“开始拍摄”；看到本次照片即可离开镜头。联调台把 JPEG 和检测结果保存在本机 `instance/device-console/`。工具启动时核对设备状态，每次采样由设备再次核对模式。测试结束后停止联调台，将变量改为 `automatic` 并重启设备服务。保持镜头前无人约一秒，待“门口实况”显示“等待入镜”后再试通行。
 
 ## 模型与人脸模板
 
@@ -104,18 +137,17 @@ python deploy/prepare_face_models.py
 python deploy/export_pad.py --cache releases/pad-upstream --output deploy/device/models
 ```
 
-将模型、`MINIFASNET-LICENSE` 和 `pad-export.json` 一起交付设备。来源、摘要及导出过程由脚本校验；模型缺失或被修改时就绪检查失败。Pi 不需要安装 PyTorch。
+将模型、`MINIFASNET-LICENSE` 和 `pad-export.json` 一起交付设备。准备脚本让 Linux 服务账户可读经过校验的公共检测模型，重跑 `--download` 也会修复旧文件权限。复制或解包后请确保模型目录可遍历、ONNX 文件可读。就绪检查同时加载安装包中的两个 dlib 人脸编码模型。Pi 不需要安装 PyTorch。
 
-核实账户身份与授权后，在具备视觉依赖的维护环境中处理 3–20 张不同的本人图像：
+已有照片需要离线制模时，在 Pi 上使用设备的虚拟环境，并显式指定与服务相同的模型目录。以下示例假定模型和模板使用部署默认目录。核实账户归属后，提供 3–20 张不同的本人图像。
 
 ```sh
-python apps/device/manage_templates.py --directory deploy/device/templates enroll --username alice --images capture1.jpg capture2.jpg capture3.jpg
-python apps/device/manage_templates.py --directory deploy/device/templates validate
-python apps/device/manage_templates.py --directory deploy/device/templates list
-python apps/device/manage_templates.py --directory deploy/device/templates remove --username alice
+export SMART_LOCK_MODELS_DIR="$PWD/deploy/device/models"
+.venv-pi/bin/python apps/device/manage_templates.py --directory deploy/device/templates enroll --username alice --images capture1.jpg capture2.jpg capture3.jpg
+.venv-pi/bin/python apps/device/manage_templates.py --directory deploy/device/templates validate
 ```
 
-每张图像只能有一张脸。模板须为 128 维有限非零向量，替换需显式 `--replace`。更新后重启设备或调用受签名保护的模板刷新接口。门的通行授权在后台单独撤销。模型校验通过且模板为空时，设备进入首次登记就绪状态。模板目录需允许设备服务账户读写；USB 容器使用 UID 10001。
+每张图像只能有一张脸。模板须为 128 维有限非零向量，替换需显式 `--replace`。更新后重启设备或调用受签名保护的模板刷新接口，再由管理员核对并导入模板版本。维护工具的 `list` 子命令列出现有模板；`remove --username alice` 删除该住户在设备上的模板。门的通行权限由后台单独撤销。模板目录须允许设备服务账户读写，USB 容器使用 UID 10001。
 
 ## 设备容器
 
@@ -133,13 +165,32 @@ docker run --rm --network none --read-only --tmpfs /tmp smart-lock-device:local 
 docker compose -f compose.device.yaml -f compose.device.tls.yaml up -d --wait
 ```
 
-## 升级、备份与恢复
-
-升级前记录提交和镜像，停止所有写入服务。`stack stop` 也会停止已启用的通知服务。下列命令备份后台的 `data` 卷。如需恢复完整演示，还要一并保存应用密钥、证书、模拟器的 `lock_state` 卷及 `instance/lock-sim/simulator_key`。备份工具校验 SQLite 和文件摘要，备份应置于受控或加密存储。
+USB 设备需要联动模拟门锁时，再合入 `compose.device.simulator.yaml`。以下示例在同一 Docker 主机运行 USB 设备和 ARM 模拟器。先启动模拟器，再接入其 Compose 网络。设备容器通过 `lock-sim` 访问模拟器，并用项目 CA 校验证书。首次部署的初始化命令已将此名称加入证书；既有部署请核对服务器证书包含该 DNS 名后再使用下列地址。
 
 ```sh
-python manage.py stack stop
+export SMART_LOCK_SIMULATOR_URL=https://lock-sim:5444
+export SMART_LOCK_SIMULATOR_SECRET_FILE="$PWD/instance/lock-sim/simulator_key"
+docker compose -f compose.device.yaml -f compose.device.tls.yaml -f compose.device.simulator.yaml up -d --wait
+```
+
+已部署到其他主机时，请指定设备容器可访问、与证书匹配的 HTTPS 地址，并用 `SMART_LOCK_SIMULATOR_NETWORK` 指向本机已有的可路由 Docker 网络。主机上的密钥文件须允许容器 UID 10001 读取，并限制其他账户访问。容器内的 `localhost` 指向设备容器自身。
+
+## 升级、备份与恢复
+
+每个恢复点记录提交、镜像标识和采集时间。先暂停现场通行和管理操作，在 Pi 执行 `systemctl --user stop smart-lock-device`（USB 部署停止设备 Compose 项目），再在电脑执行 `python manage.py stack stop` 停止后台、通知与模拟器。保持所有写入方停止，直到以下四部分全部备份完毕。
+
+| 部分 | 需要一并保存的数据 |
+| --- | --- |
+| 后台 | `data` 卷中的数据库和关联媒体，使用下方备份命令生成含校验清单的归档 |
+| Pi | `SMART_LOCK_TEMPLATES_DIR` 中的模板，`DEVICE_STATE_DIR` 下的指令去重、执行回执和占用状态，`deploy/.env`、设备口令、设备 TLS 证书与私钥，CA 公钥及模拟器签名密钥 |
+| 模拟器 | 完整 `lock_state` 卷和 `instance/lock-sim/simulator_key`，包括已执行命令、自动复锁期限和签名身份 |
+| 工作站 | 当前部署使用的应用密钥、JWT 密钥、TLS 身份及信任配置，单独保存在受控或加密存储 |
+
+按部署实际路径备份 Pi，保留文件所有者和权限。Pi 模板、设备账本、模拟器状态与后台授权须来自同一恢复点。为备份件生成文件摘要并随恢复点保存。恢复较早版本时，重新核对备份之后发生过的撤权、设备停用和密钥轮换，再开放入口。
+
+```sh
 docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python /app/backup.py backup /backups/release.zip
+docker compose -f compose.lock-sim.yaml run --rm --no-deps -v "$PWD/deploy/backups:/backups" lock-sim python -m tarfile -c /backups/lock-state.tar /data
 ```
 
 先创建 `deploy/backups`，在 Linux 上确保容器 UID 10001 可写。归档必须使用新文件名。恢复只允许写入新的空目录或空卷，先独立验证再切换：
@@ -148,6 +199,8 @@ docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python 
 docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python /app/backup.py restore /backups/release.zip --data /backups/restore-check
 ```
 
-升级使用 `python manage.py stack up --build` 重新构建镜像，数据库初始化任务成功后启动业务服务。角色工作区迁移会终止旧登录和待完成的网页开锁授权，停用此前由住户签发的访客凭证。部署匹配版本的 Pi 服务后，核对模板并使用独立住户账号测试。回滚时恢复同一备份时间点的 API、Pi 服务、模拟器、各自数据和密钥。
+恢复时保持 Pi 停止，先验证备份摘要，将后台和模拟器数据恢复到各自的新空卷。模拟器归档中的 `data/` 对应新卷根目录。恢复工作站密钥和证书，再恢复 Pi 上的模板、设备状态、身份文件及访问权限。确认 Pi 与模拟器使用同一签名密钥，两端 TLS 证书仍有效。
+
+启动工作站服务；升级时使用 `python manage.py stack up --build`。待后台就绪后，查询模拟锁，核对最后一条记录和当前锁态；停机时若仍有复锁期限，恢复后会按期限复锁。重建 SSH 转发，最后启动版本匹配的 Pi 服务并验证就绪。先核对最近撤权账号无法通行，再用已授权的测试住户完成一次通行，核对后台、设备回执和模拟锁的同一命令。已有命令不能因恢复而再次开锁。角色工作区迁移会终止旧登录和待完成的网页开锁授权，停用此前由住户签发的访客凭证。
 
 验收、依赖安装和源码发布统一使用[开发指南](../docs/development.md)中的命令。硬件测试与软件夹具分开记录，模拟执行不代表实体锁动作。

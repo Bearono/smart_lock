@@ -92,6 +92,22 @@ def create_app(secret, state_path, *, allow_faults=False, clock=None, run_timer=
     def state():
         return jsonify(store.read())
 
+    @app.post("/receipt")
+    def receipt():
+        try:
+            result = store.receipt(request.get_json().get("id"))
+            return jsonify(execution_mode="SIMULATED", receipt=result)
+        except ValueError as error:
+            return jsonify(msg=str(error)), 400
+
+    @app.post("/receipt/confirm")
+    def confirm_receipt():
+        try:
+            store.confirm_receipt(request.get_json().get("id"))
+            return jsonify(execution_mode="SIMULATED")
+        except ValueError as error:
+            return jsonify(msg=str(error)), 400
+
     @app.post("/commands")
     def execute():
         try:

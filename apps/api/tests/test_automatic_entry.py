@@ -131,6 +131,94 @@ class AutomaticEntryTests(unittest.TestCase):
             self.assertEqual(DoorCommand.query.count(), 1)
             self.assertEqual(MediaAsset.query.count(), 0)
 
+    def test_late_receipt_records_timely_execution_even_after_expiry_and_relock(self):
+        from unittest.mock import patch
+
+        result = self.submit(self.challenge())
+        command = self.post("/api/lock/sync", {})["command"]
+        with self.app.app_context():
+            executed_at = db.session.get(DoorCommand, result["command_id"]).created_at + 1
+        ack = dict(
+            command_id=command["id"],
+            status="executed",
+            execution_mode="SIMULATED",
+            reported_status="UNLOCKED",
+            executed_at=executed_at,
+        )
+        with patch("app.door_commands.time.time", return_value=executed_at + 31):
+            self.assertIsNone(self.post("/api/lock/sync", {})["command"])
+            self.post("/api/lock/ack", ack, signed=False)
+            self.post("/api/lock/ack", ack, signed=False)
+        with self.app.app_context():
+            saved = db.session.get(DoorCommand, command["id"])
+            self.assertEqual(
+                (saved.status, saved.receipt_status, saved.reported_status),
+                ("executed", "executed", "UNLOCKED"),
+            )
+            self.assertEqual(saved.executed_at, executed_at)
+            self.assertGreater(saved.acknowledged_at, saved.expires_at)
+            self.assertNotEqual(
+                Device.query.filter_by(device_id=self.device).one().reported_status, "UNLOCKED"
+            )
+
+    def test_late_receipt_preserves_newer_command_and_revocation(self):
+        from app.door_commands import acknowledge, revoke_pending
+
+        for prior in ("revoked", "superseded"):
+            result = self.submit(self.challenge())
+            with self.app.app_context():
+                old = db.session.get(DoorCommand, result["command_id"])
+                executed_at = old.created_at
+                if prior == "revoked":
+                    revoke_pending(self.device)
+                else:
+                    from app.door_commands import enqueue
+
+                    newer = enqueue(self.device, "LOCKED", self.user_id)
+                db.session.commit()
+                self.assertEqual(
+                    acknowledge(
+                        old,
+                        "executed",
+                        "UNLOCKED",
+                        execution_mode="SIMULATED",
+                        executed_at=old.expires_at,
+                    ).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    acknowledge(
+                        old,
+                        "executed",
+                        "UNLOCKED",
+                        execution_mode="SIMULATED",
+                        executed_at=executed_at,
+                    ).status_code,
+                    200,
+                )
+                db.session.commit()
+                self.assertEqual((old.status, old.receipt_status), (prior, "executed"))
+                if prior == "superseded":
+                    self.assertEqual(newer.status, "pending")
+
+    def test_repeated_security_denials_create_one_alarm_and_outbox(self):
+        from app.models import AlarmLog, AlarmDelivery
+
+        for _ in range(3):
+            self.submit(self.challenge(), reason="FACE_MISSING")
+        first = self.challenge()
+        self.submit(first, username=None)
+        self.submit(first, username=None)
+        self.submit(self.challenge(), liveness=0.1)
+        with self.app.app_context():
+            self.assertEqual(AlarmLog.query.count(), 0)
+        self.submit(self.challenge(), username=None)
+        self.submit(self.challenge(), username=None)
+        with self.app.app_context():
+            alarm = AlarmLog.query.one()
+            self.assertEqual((alarm.alarm_type, alarm.device_id), ("ENTRY_DENIALS", self.device))
+            self.assertEqual(AlarmDelivery.query.one().alarm_id, alarm.id)
+
     def test_concurrent_result_idempotency_and_revoke_before_delivery(self):
         challenge = self.challenge()
         with ThreadPoolExecutor(max_workers=2) as pool:

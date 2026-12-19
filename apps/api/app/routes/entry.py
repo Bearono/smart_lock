@@ -12,6 +12,7 @@ from app.permissions import current_user
 from app.routes.admin import admin_required
 from app.secure_payload import decrypt_secure_payload
 from app.security_store import load_session
+from app.validation import pagination
 
 entry_bp = Blueprint("entry", __name__)
 
@@ -58,8 +59,7 @@ def entries(query):
     device = request.args.get("device_id")
     if device:
         query = query.filter_by(device_id=device)
-    page = max(1, request.args.get("page", 1, type=int))
-    limit = min(100, max(1, request.args.get("per_page", 20, type=int)))
+    page, limit = pagination(request.args, default=20)
     result = query.order_by(
         EntryAttempt.created_at.desc(), EntryAttempt.attempt_id.desc()
     ).paginate(page=page, per_page=limit, error_out=False)

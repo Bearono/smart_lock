@@ -2,10 +2,12 @@
 
 import os
 from pathlib import Path
+import runpy
 import secrets
 import sys
 import unittest
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,6 +42,7 @@ class ReadinessTests(unittest.TestCase):
         with (
             patch("model_manifest.verify_models"),
             patch("anti_spoof.verify_pad_model"),
+            patch("face_embedding.load_models"),
             patch("template_store.load_templates", return_value={}),
         ):
             result = self.client.get("/health/ready")
@@ -50,6 +53,7 @@ class ReadinessTests(unittest.TestCase):
         with (
             patch("model_manifest.verify_models"),
             patch("anti_spoof.verify_pad_model"),
+            patch("face_embedding.load_models"),
             patch("template_store.load_templates", return_value={"fixture": object()}),
             patch(
                 "app.camera.capture_frame",
@@ -68,6 +72,17 @@ class ReadinessTests(unittest.TestCase):
             result = self.client.get("/health/ready")
             self.assertEqual(result.status_code, 503)
             self.assertEqual(result.json["reason"], "face_assets_invalid")
+
+    def test_dlib_models_must_be_loadable_even_before_first_enrollment(self):
+        for error in (FileNotFoundError(), ValueError("checksum"), RuntimeError("invalid model")):
+            with (
+                self.subTest(error=error),
+                patch("model_manifest.verify_models"),
+                patch("anti_spoof.verify_pad_model"),
+                patch("face_embedding.load_models", side_effect=error),
+                patch("template_store.load_templates", return_value={}),
+            ):
+                self.assertEqual(self.client.get("/health/ready").status_code, 503)
 
     def signed_post(self, endpoint):
         from app import transmitter
@@ -95,6 +110,51 @@ class ReadinessTests(unittest.TestCase):
 
     def test_obsolete_remote_challenge_has_no_capture_or_upload_handler(self):
         self.assertEqual(self.signed_post("/auth_challenge").status_code, 404)
+
+    def test_only_a_paused_worker_can_use_the_diagnostic_shutter(self):
+        from app import app
+
+        for setting, stage, status in (
+            ("automatic", "waiting", 409),
+            ("diagnostic", "waiting", 409),
+            ("diagnostic", "diagnostic", 200),
+        ):
+            with (
+                self.subTest(setting=setting, stage=stage),
+                patch.dict(app.config, {"ENTRY_MODE": setting}),
+                patch("app.entry_worker.stage", stage),
+                patch("app.camera.capture_frame", return_value=b"fixture") as capture,
+                patch("app.transmitter.upload_image", return_value={"http_status": 200}),
+            ):
+                self.assertEqual(self.signed_post("/diagnostics/capture").status_code, status)
+                self.assertEqual(capture.called, status == 200)
+
+    def test_diagnostic_startup_never_connects_the_actuator_or_starts_face_recognition(self):
+        from app import app, camera, transmitter
+        from automatic_entry import EntryWorker
+        from command_executor import ActuatorUnavailableError
+        from threading import Lock
+
+        worker = SimpleNamespace()
+        entry = EntryWorker(camera, transmitter, Lock(), None, None)
+        boot = runpy.run_path(str(Path(__file__).resolve().parents[1] / "gunicorn.conf.py"))
+        with (
+            TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"DEVICE_STATE_DIR": folder}),
+            patch.dict(app.config, {"ENTRY_MODE": "diagnostic"}),
+            patch.dict(app.extensions),
+            patch("app.entry_worker", entry),
+            patch.object(camera, "start"),
+            patch("remote_actuator.configured_actuator") as real_actuator,
+            patch("runtime.CommandWorker.start"),
+            patch("runtime.HeartbeatWorker.start"),
+        ):
+            boot["post_worker_init"](worker)
+            real_actuator.assert_not_called()
+            self.assertIsNone(entry.thread)
+            self.assertEqual(self.signed_post("/entry/status").json["stage"], "diagnostic")
+            with self.assertRaises(ActuatorUnavailableError):
+                worker.device_commands.executor.actuator.set_state("UNLOCKED")
 
 
 if __name__ == "__main__":

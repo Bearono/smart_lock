@@ -18,6 +18,7 @@ def validate_username(username):
         not isinstance(username, str)
         or not username.strip()
         or len(username) > 80
+        or len(f"template_{username}.npy".encode("utf-8")) > 255
         or username != username.strip()
         or username.endswith(".")
         or username in (".", "..")
@@ -76,6 +77,8 @@ def install_template(username, vector, directory=None, *, replace=False):
             os.fsync(output.fileno())
         if replace:
             os.replace(temporary, target)
+        elif os.name == "nt":
+            os.rename(temporary, target)  # Windows refuses an existing destination.
         else:
             # Linking provides atomic creation without overwriting an existing enrollment.
             os.link(temporary, target)

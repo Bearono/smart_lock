@@ -1,11 +1,11 @@
 """Stage standards-compliant public certificates using the existing laboratory keys.
 
 Inputs and private keys are never replaced. Review/test the output before installing
-it. Subject names, SANs, public keys and expiry dates remain unchanged.
+it. Optional leaf renewal preserves the existing CA and endpoint identities.
 """
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -21,15 +21,16 @@ def public_key_bytes(key):
     )
 
 
-def corrected_certificate(cert, ca_key, ca_public_key):
+def corrected_certificate(cert, ca_key, ca_public_key, validity=None):
+    start, end = validity or (cert.not_valid_before_utc, cert.not_valid_after_utc)
     builder = (
         x509.CertificateBuilder()
         .subject_name(cert.subject)
         .issuer_name(cert.issuer)
         .public_key(cert.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(cert.not_valid_before_utc)
-        .not_valid_after(cert.not_valid_after_utc)
+        .not_valid_before(start)
+        .not_valid_after(end)
     )
     for extension in cert.extensions:
         if isinstance(extension.value, (x509.SubjectKeyIdentifier, x509.AuthorityKeyIdentifier)):
@@ -51,7 +52,7 @@ def corrected_certificate(cert, ca_key, ca_public_key):
     return builder.sign(ca_key, hashes.SHA256())
 
 
-def stage(ca_cert, ca_key_file, certificates, output):
+def stage(ca_cert, ca_key_file, certificates, output, renew_leaf_days=None):
     ca_cert, ca_key_file, output = Path(ca_cert), Path(ca_key_file), Path(output)
     ca = x509.load_pem_x509_certificate(ca_cert.read_bytes())
     key = serialization.load_pem_private_key(ca_key_file.read_bytes(), password=None)
@@ -74,18 +75,35 @@ def stage(ca_cert, ca_key_file, certificates, output):
             raise ValueError("Leaf certificate must not outlive its CA")
         inputs[path.name] = cert
     now = datetime.now(timezone.utc)
-    if any(
-        not cert.not_valid_before_utc <= now < cert.not_valid_after_utc for cert in inputs.values()
-    ):
-        raise ValueError("Certificate is not currently valid; perform a separate renewal")
-    fixed = {
-        name: corrected_certificate(cert, key, ca.public_key()) for name, cert in inputs.items()
-    }
+    if not ca.not_valid_before_utc <= now < ca.not_valid_after_utc:
+        raise ValueError("The issuing CA is not currently valid")
+    if renew_leaf_days is None:
+        if any(
+            not cert.not_valid_before_utc <= now < cert.not_valid_after_utc
+            for cert in inputs.values()
+        ):
+            raise ValueError("Certificate is not currently valid; specify --renew-leaf-days")
+        fixed = {
+            name: corrected_certificate(cert, key, ca.public_key()) for name, cert in inputs.items()
+        }
+    else:
+        if not 1 <= renew_leaf_days <= 365:
+            raise ValueError("Renewal period must be between 1 and 365 days")
+        validity = (
+            now - timedelta(minutes=5),
+            min(now + timedelta(days=renew_leaf_days), ca.not_valid_after_utc),
+        )
+        fixed = {"ca.crt": ca}
+        for name, cert in inputs.items():
+            if name != "ca.crt":
+                if validity[1] <= cert.not_valid_after_utc:
+                    raise ValueError("The requested renewal would not extend the certificate")
+                fixed[name] = corrected_certificate(cert, key, ca.public_key(), validity)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     report = {
         "private_keys_changed": False,
         "identities_preserved": True,
-        "expiry_extended": False,
+        "expiry_extended": renew_leaf_days is not None,
         "files": {},
     }
     for name, cert in fixed.items():
@@ -93,6 +111,7 @@ def stage(ca_cert, ca_key_file, certificates, output):
         with (output / name).open("xb") as handle:
             handle.write(content)
         report["files"][name] = {
+            "expires_at": cert.not_valid_after_utc.isoformat(),
             "sha256": hashlib.sha256(content).hexdigest(),
             "public_key_sha256": hashlib.sha256(public_key_bytes(cert.public_key())).hexdigest(),
         }
@@ -106,14 +125,15 @@ def main():
     parser.add_argument("--ca-key", type=Path, required=True)
     parser.add_argument("--certificate", type=Path, action="append", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--renew-leaf-days", type=int, help="Stage leaf renewal under the unchanged CA"
+    )
     args = parser.parse_args()
     try:
-        stage(args.ca_cert, args.ca_key, args.certificate, args.output)
+        stage(args.ca_cert, args.ca_key, args.certificate, args.output, args.renew_leaf_days)
     except (ValueError, OSError, x509.ExtensionNotFound) as exc:
         parser.exit(2, f"Certificate staging failed: {exc}\n")
-    print(
-        "Public certificates staged; original files, private keys, names and expiry dates are unchanged."
-    )
+    print(f"Public certificates staged in {args.output}. Review manifest.json before installation.")
 
 
 if __name__ == "__main__":

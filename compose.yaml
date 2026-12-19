@@ -4,7 +4,7 @@ x-backend: &backend
   build:
     context: .
     dockerfile: deploy/backend.Dockerfile
-  environment:
+  environment: &backend_environment
     SMART_LOCK_ENV: production
     SMART_LOCK_SERVER_TIMEZONE: UTC
     SMART_LOCK_ALLOW_PROTOCOL_V2: 'false'
@@ -13,8 +13,15 @@ x-backend: &backend
     SECRET_KEY_FILE: /run/secrets/app_key
     JWT_SECRET_KEY_FILE: /run/secrets/jwt_key
     TRUST_PROXY: 'true'
+    SMTP_SERVER: ${SMTP_SERVER:-}
+    SMTP_PORT: ${SMTP_PORT:-465}
+    SENDER_EMAIL: ${SENDER_EMAIL:-}
+    SMART_LOCK_MAIL_CREDENTIAL_CONFIGURED: ${SENDER_PASSWORD:+true}
+    RECEIVER_EMAIL: ${RECEIVER_EMAIL:-}
   secrets: [app_key, jwt_key]
-  volumes: [data:/data]
+  volumes:
+    - data:/data
+    - ${SMART_LOCK_VERIFICATION_DIR:-./releases/verification}/public:/run/smartlock-evidence:ro
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
@@ -25,6 +32,9 @@ x-backend: &backend
 services:
   notifications:
     <<: *backend
+    environment:
+      <<: *backend_environment
+      SENDER_PASSWORD: ${SENDER_PASSWORD:-}
     profiles: [notifications]
     command: [flask, --app, run, deliver-alarms, --watch]
     depends_on:

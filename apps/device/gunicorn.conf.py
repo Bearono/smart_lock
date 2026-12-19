@@ -7,11 +7,12 @@ def post_worker_init(worker):
     import os
     from pathlib import Path
     from app import app, camera, entry_worker, transmitter
-    from command_executor import CommandExecutor
+    from command_executor import CommandExecutor, UnavailableActuator
     from remote_actuator import configured_actuator
     from runtime import CommandWorker, HeartbeatWorker
 
-    actuator = configured_actuator(os.environ)
+    diagnostic = app.config["ENTRY_MODE"] == "diagnostic"
+    actuator = UnavailableActuator() if diagnostic else configured_actuator(os.environ)
     app.extensions["actuator"] = actuator
     state = Path(os.environ.get("DEVICE_STATE_DIR", str(Path(__file__).parent / "instance")))
     worker.device_commands = CommandWorker(
@@ -20,7 +21,7 @@ def post_worker_init(worker):
     worker.device_heartbeat = HeartbeatWorker(transmitter, camera, actuator=actuator)
     camera.start()
     worker.device_entry = entry_worker
-    worker.device_entry.start(state)
+    worker.device_entry.start(state, diagnostic=diagnostic)
     worker.device_commands.start()
     worker.device_heartbeat.start()
 

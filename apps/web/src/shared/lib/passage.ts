@@ -1,13 +1,21 @@
-import type { Entry } from '../api/portal'
+import type { DoorGrant, Entry } from '../api/portal'
+import { historicalReceipt } from './presentation'
 export function enrollmentLabel(status: string) {
   const labels: Record<string, string> = {
     requested: '已申请登记',
     capturing: '正在现场采集',
+    activating: '待管理员确认激活',
     failed: '登记未完成',
     completed: '登记完成',
     none: '尚未登记'
   }
   return labels[status] || '状态待确认'
+}
+export function enrollmentSummary(door: DoorGrant) {
+  const status = door.enrollment_status
+  if (!door.enrolled) return enrollmentLabel(status)
+  if (status === 'completed' || status === 'none') return '人脸已登记'
+  return '人脸已登记 · ' + (status === 'requested' ? '已申请更新' : enrollmentLabel(status))
 }
 export function entryLabel(entry: Entry) {
   if (entry.status === 'executed')
@@ -18,6 +26,7 @@ export function entryLabel(entry: Entry) {
         : '执行已回执'
   const labels: Record<string, string> = {
     verifying: '正在验证',
+    unconfirmed: '执行结果未确认',
     denied: '通行未获准',
     pending: '已授权，等待执行',
     failed: '执行失败',
@@ -25,7 +34,9 @@ export function entryLabel(entry: Entry) {
     expired: '已过期',
     superseded: '已由新指令取代'
   }
-  return labels[entry.status] || '结果待确认'
+  return [labels[entry.status] || '结果待确认', historicalReceipt(entry)]
+    .filter(Boolean)
+    .join(' · ')
 }
 export function entryReason(reason: string | null) {
   const labels: Record<string, string> = {

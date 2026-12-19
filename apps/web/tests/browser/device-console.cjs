@@ -94,6 +94,7 @@ async function run() {
     state.phase = 'complete'
     sample.status = 'complete'
     sample.analysis = { face_count: 1, identity: 'admin', similarity: 0.97, pad_score: 0.91 }
+    sample.recognition = sample.expected_recognition = 'accepted'
     sample.sample_passed = true
     await page.clock.fastForward(1600)
     await page.waitForFunction(() =>
@@ -113,6 +114,14 @@ async function run() {
       path: path.resolve(__dirname, '../../test-artifacts/device-console-mobile.png'),
       fullPage: true
     })
+    sample.label = 'empty'
+    sample.analysis = { face_count: 0, identity: null, similarity: 0, pad_score: 0 }
+    sample.recognition = sample.expected_recognition = 'rejected'
+    await page.clock.fastForward(2000)
+    await page.waitForFunction(() =>
+      document.getElementById('results').textContent.includes('识别结果拒绝')
+    )
+    assert.match(await page.locator('#results').innerText(), /识别结果符合场景预期/)
     rejectCapture = true
     await page.locator('#shoot').click()
     await page.waitForFunction(() =>

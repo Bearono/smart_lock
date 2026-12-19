@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import sys
 import unittest
@@ -71,7 +72,7 @@ class RepositoryContracts(unittest.TestCase):
                     doc.write_text(content, encoding="utf-8")
                     self.assertEqual(bool(checks.check_documents(root, [doc])), rejected)
 
-    def test_current_mfa_contract_excludes_legacy_manual_door_routes(self):
+    def route_map(self):
         sys.path.insert(0, str(ROOT / "apps/api"))
         from app import create_app
 
@@ -83,16 +84,33 @@ class RepositoryContracts(unittest.TestCase):
                 "JWT_SECRET_KEY": "isolated-route-map-jwt-00000000000",
             }
         )
+        return app.url_map
+
+    def test_api_reference_matches_registered_methods_and_paths(self):
+        reference = (ROOT / "docs/reference/api.md").read_text(encoding="utf-8")
+        documented = {
+            (method, re.sub(r"\{[^}]+\}", "{}", path))
+            for method, path in re.findall(r"`(GET|POST|PUT|PATCH|DELETE) (/[^`\s]*)`", reference)
+        }
+        actual = {
+            (method, re.sub(r"<[^>]+>", "{}", rule.rule))
+            for rule in self.route_map().iter_rules()
+            for method in rule.methods - {"HEAD", "OPTIONS"}
+        }
+        self.assertEqual(actual, documented)
+
+    def test_current_mfa_contract_excludes_legacy_manual_door_routes(self):
+        routes = self.route_map()
         expected = json.loads((Path(__file__).parent / "contracts/mfa_routes.json").read_text())
         actual = {
             rule.endpoint: (str(rule), sorted(rule.methods - {"HEAD", "OPTIONS"}))
-            for rule in app.url_map.iter_rules()
+            for rule in routes.iter_rules()
             if rule.endpoint.startswith("mfa.")
         }
         self.assertFalse(
             any(
                 "open-door" in rule.rule or rule.rule == "/api/lock/control"
-                for rule in app.url_map.iter_rules()
+                for rule in routes.iter_rules()
             )
         )
         self.assertEqual(

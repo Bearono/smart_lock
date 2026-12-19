@@ -11,6 +11,7 @@ from werkzeug.exceptions import Conflict, Forbidden
 from app.extensions import db
 from app.models import (
     AccessLog,
+    AlarmLog,
     Device,
     DeviceGrant,
     DeviceProvisioning,
@@ -55,6 +56,8 @@ class EntryAttempt(db.Model):
             "status": status,
             "reason": reason,
             "command_id": self.command_id,
+            "receipt_status": self.command.receipt_status if self.command else None,
+            "executed_at": self.command.executed_at if self.command else None,
             "execution_mode": self.command.execution_mode if self.command else "UNKNOWN",
         }
 
@@ -112,6 +115,47 @@ def permission_reason(user, device_id, revision):
     ).first():
         return "ACCESS_DENIED"
     return None
+
+
+SECURITY_DENIALS = ("FACE_UNKNOWN", "ACCESS_DENIED", "LIVENESS_FAILED", "ENROLLMENT_INACTIVE")
+ALERT_INTERVAL = 300
+
+
+def alert_repeated_denials(device_id, now):
+    """At most one alert per door in a rolling five-minute interval."""
+    from app.notifications import queue_alarm
+
+    # Serialize per door, including distinct attempts handled by separate workers.
+    DeviceProvisioning.query.filter_by(device_id=device_id).update(
+        {DeviceProvisioning.enabled: DeviceProvisioning.enabled}, synchronize_session=False
+    )
+    since = now - ALERT_INTERVAL
+    recent = (
+        EntryAttempt.query.filter(
+            EntryAttempt.device_id == device_id,
+            EntryAttempt.status == "denied",
+            EntryAttempt.created_at >= since,
+            EntryAttempt.reason.in_(SECURITY_DENIALS),
+        )
+        .order_by(EntryAttempt.created_at.desc())
+        .limit(3)
+    )
+    if len(recent.with_entities(EntryAttempt.attempt_id).all()) < 3:
+        return
+    exists = AlarmLog.query.filter(
+        AlarmLog.device_id == device_id,
+        AlarmLog.alarm_type == "ENTRY_DENIALS",
+        AlarmLog.timestamp >= datetime.fromtimestamp(since),
+    ).first()
+    if not exists:
+        alarm = AlarmLog(
+            device_id=device_id,
+            alarm_type="ENTRY_DENIALS",
+            timestamp=datetime.fromtimestamp(now),
+            message=f"门 {device_id} 在五分钟内发生多次通行认证失败",
+        )
+        db.session.add(alarm)
+        queue_alarm(alarm)
 
 
 def _score(value, minimum):
@@ -185,5 +229,7 @@ def finish_attempt(device_id, attempt_id, nonce, data):
     elif reason not in ("DEVICE_UNAVAILABLE", "MULTIPLE_FACES", "FACE_MISSING"):
         reason = "FACE_UNKNOWN"
     attempt.reason = reason
+    if reason in SECURITY_DENIALS:
+        alert_repeated_denials(device_id, now)
     db.session.commit()
     return attempt.result()

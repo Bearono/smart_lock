@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { device, admin } from '../../shared/api'
 import type { Device } from '../../shared/api/contracts'
 import { portal, type Entry } from '../../shared/api/portal'
@@ -11,10 +11,17 @@ import InlineNotice from '../../shared/ui/InlineNotice.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import EmptyState from '../../shared/ui/EmptyState.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
-const devices = useResource<Device[]>(
-  async () => ({ data: (await device.getStatus()).data as Device[] }),
-  []
-)
+const connected = ref(false)
+const devices = useResource<Device[]>(async () => {
+  try {
+    const result = await device.getStatus()
+    connected.value = true
+    return { data: result.data as Device[] }
+  } catch (failure) {
+    connected.value = false
+    throw failure
+  }
+}, [])
 const { data, loading, error } = devices
 const reviewing = ref<Device | null>(null)
 const history = useResource<Entry[], [string]>(
@@ -54,7 +61,22 @@ async function save() {
     busy.value = false
   }
 }
-onMounted(devices.load)
+let poll: number
+function refreshVisible() {
+  if (!document.hidden && !loading.value) void devices.load()
+}
+onMounted(() => {
+  refreshVisible()
+  poll = window.setInterval(refreshVisible, 5000)
+  document.addEventListener('visibilitychange', refreshVisible)
+})
+onBeforeUnmount(() => {
+  clearInterval(poll)
+  document.removeEventListener('visibilitychange', refreshVisible)
+})
+function online(door: Device) {
+  return door.enabled && door.is_online && connected.value
+}
 </script>
 <template>
   <PageHeading title="设备">
@@ -68,30 +90,44 @@ onMounted(devices.load)
           <h2>{{ door.display_name || door.device_id }}</h2>
           <span v-if="door.display_name" class="subtext mono">{{ door.device_id }}</span>
         </div>
-        <StatusBadge :tone="door.is_online ? 'success' : 'neutral'">
-          {{ door.is_online ? '设备在线' : '设备离线' }}
+        <StatusBadge :tone="online(door) ? 'success' : 'neutral'">
+          {{
+            !connected
+              ? '设备连接未知'
+              : !door.enabled
+                ? '设备未启用'
+                : door.is_online
+                  ? '设备在线'
+                  : '设备离线'
+          }}
         </StatusBadge>
       </div>
       <dl class="portal-facts">
         <div>
           <dt>相机</dt>
-          <dd>{{ cameraState(door.camera_status) }}</dd>
+          <dd>{{ online(door) ? cameraState(door.camera_status) : '未知' }}</dd>
         </div>
         <div>
           <dt>{{ door.execution_mode === 'SIMULATED' ? '模拟锁' : '锁具' }}</dt>
-          <dd>{{ lockState(door.reported_status) }}</dd>
+          <dd>{{ online(door) ? lockState(door.reported_status) : '未知' }}</dd>
         </div>
         <div>
           <dt>执行器</dt>
-          <dd>{{ actuatorLabels[door.actuator_status] }}</dd>
+          <dd>{{ online(door) ? actuatorLabels[door.actuator_status] : '未知' }}</dd>
         </div>
         <div>
           <dt>最后上报</dt>
-          <dd>{{ serverTime(door.last_update) }}</dd>
+          <dd>
+            {{ serverTime(door.last_update) }}
+            <template v-if="!online(door) && door.last_update">
+              · {{ lockState(door.reported_status) }}
+            </template>
+          </dd>
         </div>
       </dl>
       <div class="panel-body button-group">
         <RouterLink
+          v-if="door.enabled"
           class="button button--primary"
           :to="{ path: '/admin/demo', query: { device: door.device_id } }"
         >

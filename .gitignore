@@ -38,5 +38,7 @@ releases/
 deploy/tls/
 *.apk
 *.jks
+*.p12
+*.pfx
 *.keystore
 *.whl

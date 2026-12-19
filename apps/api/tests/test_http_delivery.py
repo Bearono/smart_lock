@@ -243,6 +243,7 @@ class HTTPDeliveryTests(unittest.TestCase):
                 reported_status,
                 failure_reason=None,
                 execution_mode="UNKNOWN",
+                executed_at=None,
             ):
                 packet = SecureEnvelope.seal(
                     fixture.device_session,
@@ -252,6 +253,7 @@ class HTTPDeliveryTests(unittest.TestCase):
                         status=status,
                         reported_status=reported_status,
                         failure_reason=failure_reason,
+                        executed_at=executed_at,
                         execution_mode=execution_mode,
                     ),
                     endpoint="/api/lock/ack",

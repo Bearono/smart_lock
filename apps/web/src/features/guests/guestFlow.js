@@ -2,22 +2,43 @@ import { consumeDoorToken } from '../door/doorFlow.js'
 import { errorMessage } from '../../shared/lib/presentation.js'
 
 export function createGuestFlow(state, api) {
+  let exchangeId = '',
+    exchangeCode = '',
+    credentialExpiry = 0,
+    retryTimer
+  function clearDelay() {
+    clearTimeout(retryTimer)
+    state.retryAt = 0
+  }
   async function submit() {
-    if (state.busy || state.disposed || !state.code.trim()) return
+    const code = state.code.trim()
+    if (state.busy || state.disposed || !code || state.retryAt > Date.now()) return
+    clearDelay()
+    if (exchangeCode !== code) {
+      exchangeCode = code
+      exchangeId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+        n.toString(16).padStart(2, '0')
+      ).join('')
+    }
     state.uncertain = false
     state.busy = true
     state.error = ''
     let issued = !!state.credential
     try {
-      if (!state.credential) {
+      if (!state.credential || (credentialExpiry && Date.now() >= credentialExpiry)) {
         state.stage = 'verify'
-        const response = await api.verifyGuest(state.code.trim())
+        const response = await api.verifyGuest(code, exchangeId)
         if (state.disposed) return
         state.credential = response.data
+        credentialExpiry = Number.isFinite(response.data.expires_in)
+          ? Date.now() + response.data.expires_in * 1000
+          : 0
         issued = true
       }
       state.stage = 'submit'
-      const result = await consumeDoorToken(state.credential, api.consumeToken, api.queryOutcome)
+      const result = state.credential.command_id
+        ? state.credential
+        : await consumeDoorToken(state.credential, api.consumeToken, api.queryOutcome)
       if (state.disposed) return
       if (!result.command_id) throw new Error('服务端未返回命令回执，请查询原操作')
       state.receipt = state.credential
@@ -28,14 +49,23 @@ export function createGuestFlow(state, api) {
       state.status = 'pending'
     } catch (failure) {
       if (state.disposed) return
-      const definitive = failure.response && failure.response.status < 500
+      const response = failure.response
+      const status = response?.status
+      const definitive = status >= 400 && status < 500 && ![408, 425, 429].includes(status)
       if (definitive) state.credential = null
-      state.uncertain = !definitive && !issued
+      if (status === 429) {
+        const header = response.headers?.['retry-after']
+        const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
+        const wait = Number.isFinite(delay) ? Math.max(1000, delay) : 1000
+        state.retryAt = Date.now() + wait
+        retryTimer = setTimeout(clearDelay, wait)
+      }
+      state.uncertain = !definitive && status !== 429 && !issued
       state.error = errorMessage(
         failure,
         state.credential
-          ? '提交结果未确认，继续时会恢复原命令，不会重新扣减验证额度。'
-          : '验证结果未确认，请核查设备状态。'
+          ? '提交结果未确认，请继续本次通行以查询原命令。'
+          : '验证结果未确认，请继续本次通行以恢复本次兑换。'
       )
       state.stage = state.credential ? 'recover' : 'idle'
     } finally {
@@ -43,6 +73,10 @@ export function createGuestFlow(state, api) {
     }
   }
   function reset() {
+    clearDelay()
+    exchangeCode = ''
+    exchangeId = ''
+    credentialExpiry = 0
     state.credential = null
     state.receipt = null
     state.commandId = ''

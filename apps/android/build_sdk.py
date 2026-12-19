@@ -1,9 +1,10 @@
-"""Build a debug APK with official SDK tools; no Gradle repository access is required."""
+"""Build an isolated development APK or a signer-verified, upgradeable release APK."""
 
 import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import shutil
@@ -22,10 +23,32 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--sdk", type=Path, default=ROOT / ".tools/sdk")
     parser.add_argument(
-        "--ca-cert", type=Path, help="Public course CA for this debug APK only; no OS trust change"
+        "--release", action="store_true", help="Build the upgradeable distribution package"
+    )
+    parser.add_argument(
+        "--keystore", type=Path, help="Existing distribution keystore (release only)"
+    )
+    parser.add_argument("--key-alias", help="Distribution signing alias (release only)")
+    parser.add_argument(
+        "--ca-cert", type=Path, help="Public course CA for this APK only; no OS trust change"
     )
     parser.add_argument("--endpoint", default="", help="Optional initial HTTPS service origin")
     args = parser.parse_args()
+    version_file = ROOT / "version.properties"
+    version = dict(
+        line.split("=", 1) for line in version_file.read_text(encoding="ascii").splitlines()
+    )
+    if args.release:
+        if not args.keystore or not args.keystore.is_file() or not args.key_alias:
+            parser.error("Release requires an existing --keystore and --key-alias")
+        if not all(
+            os.environ.get(name) for name in ("SMARTLOCK_STORE_PASSWORD", "SMARTLOCK_KEY_PASSWORD")
+        ):
+            parser.error(
+                "Provide SMARTLOCK_STORE_PASSWORD and SMARTLOCK_KEY_PASSWORD through the environment"
+            )
+    elif args.keystore or args.key_alias:
+        parser.error("Distribution signing options require --release")
     if args.endpoint:
         origin = urlsplit(args.endpoint)
         if (
@@ -83,11 +106,7 @@ def main():
         (resources_dir / "raw").mkdir(exist_ok=True)
         (resources_dir / "raw/course_ca.pem").write_bytes(ca_bytes)
         network = ET.parse(resources_dir / "xml/network_security_config.xml")
-        debug = network.find("debug-overrides")
-        if debug is not None:
-            network.getroot().remove(debug)
-        debug = ET.SubElement(network.getroot(), "debug-overrides")
-        anchors = ET.SubElement(debug, "trust-anchors")
+        anchors = network.find("base-config/trust-anchors")
         ET.SubElement(anchors, "certificates", {"src": "@raw/course_ca"})
         network.write(
             resources_dir / "xml/network_security_config.xml",
@@ -96,9 +115,13 @@ def main():
         )
     manifest = ET.parse(ROOT / "app/src/main/AndroidManifest.xml")
     manifest.getroot().set("package", "org.smartlock.course")
-    manifest.getroot().find("application").set(f"{{{ANDROID}}}debuggable", "true")
+    application = manifest.getroot().find("application")
+    application.set(f"{{{ANDROID}}}debuggable", "false" if args.release else "true")
+    if not args.release:
+        application.set(f"{{{ANDROID}}}label", "安居 SmartLock 开发版")
     manifest.write(build / "AndroidManifest.xml", encoding="utf-8", xml_declaration=True)
     run(aapt2, "compile", "--dir", resources_dir, "-o", build / "resources.zip")
+    package_name = "org.smartlock.course" if args.release else "org.smartlock.course.dev"
     run(
         aapt2,
         "link",
@@ -113,9 +136,11 @@ def main():
         "--target-sdk-version",
         "36",
         "--version-code",
-        "2",
+        version["versionCode"],
         "--version-name",
-        "1.1.0",
+        version["versionName"],
+        "--rename-manifest-package",
+        package_name,
         "--java",
         generated,
         build / "resources.zip",
@@ -158,8 +183,8 @@ def main():
         for file in sorted(dex.glob("classes*.dex")):
             output.write(file, file.name)
     run(zipalign, "-f", "4", build / "unsigned.apk", build / "aligned.apk")
-    key = ROOT / ".tools/debug.keystore"
-    if not key.exists():
+    key = args.keystore.resolve() if args.release else ROOT / ".tools/development.keystore"
+    if not args.release and not key.exists():
         key.parent.mkdir(parents=True, exist_ok=True)
         run(
             keytool,
@@ -181,7 +206,8 @@ def main():
             "-dname",
             "CN=Android Debug,O=Android,C=US",
         )
-    apk = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
+    kind = "release" if args.release else "debug"
+    apk = ROOT / f"app/build/outputs/apk/{kind}/app-{kind}.apk"
     apk.parent.mkdir(parents=True, exist_ok=True)
     run(
         java,
@@ -191,29 +217,74 @@ def main():
         "--ks",
         key,
         "--ks-pass",
-        "pass:android",
+        "env:SMARTLOCK_STORE_PASSWORD" if args.release else "pass:android",
+        "--ks-key-alias",
+        args.key_alias if args.release else "androiddebugkey",
         "--key-pass",
-        "pass:android",
+        "env:SMARTLOCK_KEY_PASSWORD" if args.release else "pass:android",
         "--out",
-        apk,
+        build / "signed.apk",
         build / "aligned.apk",
     )
-    run(java, "-jar", tools / "lib/apksigner.jar", "verify", "--verbose", "--print-certs", apk)
-    run(zipalign, "-c", "4", apk)
+    signed = build / "signed.apk"
+    verification = subprocess.check_output(
+        [java, "-jar", tools / "lib/apksigner.jar", "verify", "--verbose", "--print-certs", signed],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    print(verification)
+    signers = re.findall(
+        r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", verification, re.M
+    )
+    if len(signers) != 1 or (args.release and signers[0] != version["signerSha256"]):
+        raise ValueError("Signing certificate does not match the distribution identity")
+    badging = subprocess.check_output([aapt2, "dump", "badging", signed], encoding="utf-8")
+    metadata = f"package: name='{package_name}' versionCode='{version['versionCode']}' versionName='{version['versionName']}'"
+    if (
+        not badging.startswith(metadata)
+        or ("application-debuggable" in badging.splitlines()) == args.release
+    ):
+        raise ValueError("Packaged application identity, version or debugging mode is incorrect")
+    config = subprocess.check_output(
+        [aapt2, "dump", "xmltree", signed, "--file", "res/xml/network_security_config.xml"],
+        encoding="utf-8",
+    )
+    anchors = re.findall(r"^\s*A: src=(\S+)", config, re.M)
+    if (
+        anchors.count('"system"') != 1
+        or len(anchors) != (2 if ca_bytes else 1)
+        or any(
+            anchor != '"system"' and not re.fullmatch(r"@0x[0-9a-fA-F]+", anchor)
+            for anchor in anchors
+        )
+        or "cleartextTrafficPermitted=false" not in config
+    ):
+        raise ValueError("Packaged TLS trust anchors or cleartext policy is incorrect")
+    if ca_bytes:
+        with zipfile.ZipFile(signed) as contents:
+            if contents.read("res/raw/course_ca.pem") != ca_bytes:
+                raise ValueError("Packaged course CA differs from the supplied certificate")
+    run(zipalign, "-c", "4", signed)
+    signed.replace(apk)
     evidence = {
-        "apk": str(apk),
+        "apk": apk.name,
         "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
         "bytes": apk.stat().st_size,
         "build_tools": "36.0.0",
         "compile_sdk": 36,
         "min_sdk": 26,
         "target_sdk": 36,
-        "type": "debug",
-        "version": "1.1.0",
+        "type": kind,
+        "package": package_name,
+        "signer_sha256": signers[0],
+        "version": version["versionName"],
+        "version_code": int(version["versionCode"]),
+        "version_file_sha256": hashlib.sha256(version_file.read_bytes()).hexdigest(),
         "default_endpoint": args.endpoint,
         "course_ca_sha256": hashlib.sha256(ca_bytes).hexdigest() if ca_bytes else None,
         "source_sha256": {
-            str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+            path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted((ROOT / "app/src/main").rglob("*"))
             if path.is_file()
         },

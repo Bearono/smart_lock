@@ -14,6 +14,7 @@ class EntryWorker:
         self.recognize = recognize
         self.occupied = False
         self.empty_since = None
+        self.last_empty = None
         self.stage = "waiting"
         self.occupancy_file = None
         self.enrollment_active = lambda: False
@@ -42,8 +43,10 @@ class EntryWorker:
                 return
             count = self.count_faces(frame.image)
             if count == 0:
-                if self.empty_since is None:
+                # A gap in observations is not evidence that the visitor left.
+                if self.empty_since is None or frame.monotonic - self.last_empty > 1.0:
                     self.empty_since = frame.monotonic
+                self.last_empty = frame.monotonic
                 if frame.monotonic - self.empty_since >= 1.0:
                     if self.occupied and self.occupancy_file:
                         self.occupancy_file.unlink(missing_ok=True)
@@ -52,6 +55,8 @@ class EntryWorker:
                 return
             self.empty_since = None
             if self.occupied:
+                if self.stage in ("waiting", "enrolling", "offline", "unavailable"):
+                    self.stage = "awaiting_departure"
                 return
             self._occupied()
             self.stage = "verifying"
@@ -79,7 +84,11 @@ class EntryWorker:
                     username=name, similarity=similarity, liveness=liveness, revision=revision
                 )
         result = self.transmitter.entry_result(attempt_id, challenge["nonce"], outcome)
-        self.stage = "authorized" if result.get("command_id") else "denied"
+        self.stage = (
+            "authorized"
+            if result.get("command_id") and result.get("status") in ("pending", "executed")
+            else "denied"
+        )
 
     def _run(self):
         sequence = 0
@@ -96,10 +105,15 @@ class EntryWorker:
                 self.stop_event.wait(1.0)
             self.stop_event.wait(0.15)
 
-    def start(self, state_dir):
+    def start(self, state_dir, *, diagnostic=False):
         state_dir.mkdir(parents=True, exist_ok=True)
         self.occupancy_file = state_dir / "entry-occupied"
         self.occupied = self.occupancy_file.exists()
+        if diagnostic:
+            # On return to service, wait for the operator to leave before arming.
+            self._occupied()
+            self.stage = "diagnostic"
+            return
         self.thread = Thread(target=self._run, name="device-entry", daemon=True)
         self.thread.start()
 

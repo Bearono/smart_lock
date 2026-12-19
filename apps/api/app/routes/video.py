@@ -1,10 +1,9 @@
 from app.routes.admin import admin_required
 import requests
-from datetime import datetime
 from flask import Blueprint, jsonify, request, current_app, abort
 from app.extensions import db
 from app.models import MediaAsset, DeviceProvisioning, AccessLog
-from app.device_commands import signed_command
+from app.camera_capture import capture_asset
 from app.provisioning import validate_device_id
 from app.rate_limit import admit
 from app.permissions import require_device
@@ -40,36 +39,9 @@ def capture():
                 429,
                 {"Retry-After": str(retry)},
             )
-    body, headers = signed_command(device_id, "/capture_and_send", {})
-    # End the read transaction before the Pi writes its image via another HTTP request.
-    origin, username = provision.service_url, user.username
-    started = datetime.now()
-    db.session.rollback()
+    username = user.username
     try:
-        result = requests.post(
-            origin + "/capture_and_send",
-            data=body,
-            headers=headers,
-            allow_redirects=False,
-            timeout=current_app.config["DEVICE_SERVICE_TIMEOUT"],
-        )
-        if result.status_code != 200:
-            raise ValueError("Device did not confirm image upload")
-        payload = result.json()
-        path = (
-            payload.get("info", {}).get("snapshot")
-            if isinstance(payload, dict) and isinstance(payload.get("info"), dict)
-            else None
-        )
-        if (
-            payload.get("status") != "image_sent"
-            or not isinstance(path, str)
-            or not path.startswith("/api/media/")
-        ):
-            raise ValueError("Invalid upload receipt")
-        asset = db.session.get(MediaAsset, path.removeprefix("/api/media/"))
-        if not asset or asset.device_id != device_id or asset.created_at < started:
-            raise ValueError("Upload receipt does not match device media")
+        asset = capture_asset(provision)
     except requests.Timeout:
         return jsonify(
             msg="Capture result is unknown; refresh stored images before trying again"

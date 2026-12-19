@@ -1,7 +1,7 @@
 """Use dlib's maintained API without the retired pkg_resources import chain."""
 
 from functools import lru_cache
-from hashlib import sha256
+from hashlib import file_digest
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -17,7 +17,7 @@ def model_path(filename):
     if path.is_symlink() or not path.is_file():
         raise ValueError("Missing dlib embedding model")
     with path.open("rb") as stream:
-        digest = sha256(stream.read()).hexdigest()
+        digest = file_digest(stream, "sha256").hexdigest()
     if digest != MODEL_HASHES[filename]:
         raise ValueError("Dlib embedding model integrity check failed")
     return str(path)

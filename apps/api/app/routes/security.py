@@ -65,8 +65,8 @@ def spake2_start():
         spake2 = SPAKE2_B(password, idA=device_id.encode("utf-8"), idB=SPAKE2_BACKEND_ID)
         server_msg = spake2.start()
         spake2_key = spake2.finish(client_msg)
-    except Exception as exc:
-        return jsonify({"msg": "Invalid SPAKE2 message or nonce", "detail": str(exc)}), 400
+    except Exception:
+        return jsonify(msg="Invalid SPAKE2 message or nonce"), 400
 
     server_nonce = os.urandom(16)
     session_id = uuid.uuid4().hex
@@ -149,7 +149,13 @@ def spake2_confirm():
         valid = False
     if not valid:
         return jsonify(msg="Invalid session confirmation"), 400
-    DeviceSecuritySession.query.filter_by(id=session.session_id).update({"confirmed": True})
+    confirmed = DeviceSecuritySession.query.filter(
+        DeviceSecuritySession.id == session.session_id,
+        DeviceSecuritySession.expires_at > time.time(),
+    ).update({"confirmed": True})
+    if confirmed != 1:
+        db.session.rollback()
+        return jsonify(msg="Session no longer active", code="SECURITY_SESSION_INVALID"), 401
     db.session.commit()
     return jsonify(
         version=VERSION, proof=proof(session.session_key, session.transcript_bytes, "confirmed")

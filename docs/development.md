@@ -30,7 +30,7 @@ python manage.py check
 | 层           | 命令或入口                                                   | 证明范围                                                   |
 | ------------ | ------------------------------------------------------------ | ---------------------------------------------------------- |
 | 仓库约束     | `python manage.py check`                                     | 组件、依赖边界、链接和产物隔离                             |
-| 通用软件验收 | `python manage.py verify`                                    | Python 全量静态检查/格式、API 回归、Web 单测/静态检查/构建 |
+| 通用软件验收 | `python manage.py verify`                                    | 仓库约束、Python 静态检查与格式、协议 wheel、API 回归、Web 单测与构建检查 |
 | 浏览器       | Web `test:browser`、`test:integration`、`test:material`      | 布局、状态流转与真实 HTTP 集成                             |
 | Android      | `python manage.py android-test --jdk <JDK>`、`android-build` | 主应用 JVM 回归与 APK 构建                                 |
 | 设备镜像     | CI 的 amd64/arm64 检查                                       | 架构、导入、模型边界与设备测试                             |
@@ -54,8 +54,8 @@ python manage.py check
 ## 发布
 
 1. 在选定提交上完成检查并确认 CI 通过，核对版本号和安装签名。
-2. 按 [Android 构建指南](../apps/android/README.md)生成 APK，保留 `build-evidence.json`。核对 APK 内配置、证书指纹及 SHA-256。
-3. 创建版本标签和 GitHub Release，上传 APK、校验文件及脱敏构建信息。调试签名的联调版本标记为预发布。
+2. 按 [Android 构建指南](../apps/android/README.md)生成分发 APK，保留 `build-evidence.json`。核对应用 ID、递增的版本号、与已发布包一致的签名证书，以及 APK 的 SHA-256。
+3. 创建版本标签和 GitHub Release，上传分发 APK、校验文件及脱敏构建信息。常规 CI 生成独立应用 ID 的开发包。手动[分发构建工作流](../.github/workflows/android-release.yml)生成签名附件，发布者仍需将附件上传到对应 Release。
 4. 版本说明列出变更、Android 要求、服务地址与证书配置、验证结果和升级条件。不得上传签名私钥、设备口令、个人照片或数据库。
 5. 发布后用未登录会话下载附件并核对 SHA-256，更新首页下载链接。
 
@@ -66,6 +66,8 @@ python manage.py verify --output releases/verification
 python manage.py package releases/smartlock-source.zip --verification releases/verification
 ```
 
-发布器验证源码摘要与检查记录一致，回读 ZIP 校验并生成 SHA-256 文件。源码包应能在独立解压目录运行结构检查和构建；个人配置、依赖和运行数据不进入归档。GitHub Release 自动提供标签对应的源码归档。
+验收开始、失败和通过时都会更新 `public/security-report.json`。每轮的完整结果和原始日志保存在输出目录的 `runs/<运行编号>/` 下。同一输出目录一次只允许一个验收进程。
+
+打包时使用对应的验收目录和全新的 ZIP 文件名。源码指纹包含仓库文档，验收后修改文档也要重新运行 `verify`。打包器复核源码和日志摘要，回读 ZIP 后写出配套的 `.sha256` 文件。ZIP 的 `verification/` 目录提供结构化报告和日志摘要，原始日志留在本机。GitHub 自动生成的标签源码归档只包含该标签的仓库文件。
 
 贡献流程见 [CONTRIBUTING](../CONTRIBUTING.md)。文档按用户操作、开发维护与接口参考组织，信息由对应责任文档维护，历史过程保留在 Git 和 Release 记录中。

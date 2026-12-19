@@ -2,6 +2,13 @@ import { reactive } from 'vue'
 
 export const account = reactive({ username: '', role: '', loaded: false })
 
+export function newPasswordError(password: string) {
+  if (!password.trim()) return '密码不能全为空白字符'
+  if (Array.from(password).length < 12 || new TextEncoder().encode(password).length > 72)
+    return '密码至少 12 个字符，最多 72 字节'
+  return ''
+}
+
 // Retire credentials from older versions; never move them to another JavaScript store.
 try {
   for (const key of ['token', 'username', 'role']) localStorage.removeItem(key)

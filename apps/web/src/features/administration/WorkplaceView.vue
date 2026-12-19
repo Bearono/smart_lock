@@ -14,14 +14,16 @@ const summary = useResource(
       admin.listUsers('pending'),
       device.getStatus(),
       portal.enrollments(),
-      alarm.list('pending', 100)
+      alarm.list('pending', 1)
     ])
     return {
       data: {
         pending: pending.data.length as number,
         doors: doors.data as Device[],
-        enroll: enroll.data.items.filter((item) => item.status === 'requested'),
-        alerts: alerts.data.length as number
+        enroll: enroll.data.items.filter((item) =>
+          ['requested', 'activating'].includes(item.status)
+        ),
+        alerts: alerts.data.total
       }
     }
   },
@@ -70,7 +72,7 @@ onMounted(summary.load)
           <AppIcon name="alarms" />
           待处理异常
         </span>
-        <strong>{{ loading || error ? '—' : data.alerts === 100 ? '100+' : data.alerts }}</strong>
+        <strong>{{ loading || error ? '—' : data.alerts }}</strong>
       </RouterLink>
     </section>
     <section class="panel">
@@ -90,7 +92,10 @@ onMounted(summary.load)
         <span class="portal-icon"><AppIcon name="users" /></span>
         <div class="row-content">
           <h3>{{ item.username }}</h3>
-          <span class="subtext">{{ item.display_name || item.device_id || '待分配设备' }}</span>
+          <span class="subtext">
+            {{ item.display_name || item.device_id || '待分配设备'
+            }}{{ item.status === 'activating' ? ' · 待确认激活' : '' }}
+          </span>
         </div>
         <AppIcon name="chevron" />
       </RouterLink>

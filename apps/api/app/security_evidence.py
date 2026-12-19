@@ -5,6 +5,7 @@ from flask import current_app
 from app.models import DeviceSecuritySession, SecureMessageReceipt, DoorCommand
 from pathlib import Path
 import json
+import re
 
 
 def verification_report():
@@ -32,15 +33,48 @@ def verification_report():
             ):
                 return None
             clean.append({"name": check["name"], "exit_code": check["exit_code"]})
-        return {**{key: report[key] for key in keys}, "passed": report["passed"], "checks": clean}
+        state = report.get("state", "passed" if report["passed"] else "failed")
+        if state not in ("running", "failed", "passed") or report["passed"] != (state == "passed"):
+            return None
+        if state == "passed" and (not clean or any(check["exit_code"] != 0 for check in clean)):
+            return None
+        return {
+            **{key: report[key] for key in keys},
+            "passed": report["passed"],
+            "state": state,
+            "checks": clean,
+        }
     except (OSError, ValueError, TypeError):
         return None
 
 
+def current_verification(report):
+    if report is None:
+        return (
+            "invalid" if Path(current_app.config["SECURITY_REPORT_PATH"]).is_file() else "missing"
+        )
+    try:
+        built = Path(current_app.config["BUILD_DIGEST_PATH"]).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return "unidentified"
+    if not re.fullmatch(r"[0-9a-f]{64}", built):
+        return "unidentified"
+    if not report["source_digest"] and report["state"] in ("running", "failed"):
+        return report["state"]
+    if built != report["source_digest"]:
+        return "mismatch"
+    return report["state"]
+
+
 def evidence():
+    report = verification_report()
+    status = current_verification(report)
+    if report is not None:
+        report["passed"] = status == "passed"
     return {
         "observed_at": datetime.now(timezone.utc).isoformat(),
-        "verification": verification_report(),
+        "verification": report,
+        "verification_status": status,
         "protocol": {
             "handshake": "SPAKE2 + 双向密钥确认",
             "envelope": "AES-256-GCM；v2 对照为 CBC + HMAC",
@@ -50,11 +84,14 @@ def evidence():
             "constant_time_pake": False,
         },
         "controls": [
-            {"name": "登录身份", "detail": "账户密码 + TOTP；后端逐请求检查会话与审批状态"},
-            {"name": "设备权限", "detail": "管理员授予访问权限 + 用户认证绑定"},
+            {"name": "登录身份", "detail": "住户使用密码登录。管理员登录还需身份验证器动态码。"},
+            {
+                "name": "设备权限",
+                "detail": "管理员按门授权。自主通行还需账号获批、人脸登记有效并通过活体检查。",
+            },
             {"name": "消息重放", "detail": "数据库唯一约束保存会话、请求 ID 与 nonce"},
             {"name": "命令生命周期", "detail": "短期有效，执行回执与最近状态分开"},
-            {"name": "图片隐私", "detail": "授权后读取私有目录图片；不存在公开静态图片入口"},
+            {"name": "图片隐私", "detail": "快照随数据库记录加密保存，读取时核对账号与门权限。"},
             {
                 "name": "人脸防伪策略",
                 "detail": "生产认证要求同帧防伪分数；缺失或低分拒绝，阈值仍需实机评测",

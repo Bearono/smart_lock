@@ -31,5 +31,16 @@ outputs
 deploy/secrets
 deploy/tls
 deploy/backups
+deploy/device
+apps/android/local.properties
+**/*.keystore
+**/*.jks
+**/*.p12
+**/*.pfx
+**/*.key
+**/*.onnx
+**/*.pth
+**/*.dat
+**/.ruff_cache
 .env
 **/.env*

@@ -19,12 +19,9 @@ def prepare(directory):
     for name, (url, digest) in ALL_MODELS.items():
         target = directory / name
         if target.exists() or target.is_symlink():
-            with target.open("rb") as source:
-                if (
-                    target.is_symlink()
-                    or hashlib.file_digest(source, "sha256").hexdigest() != digest
-                ):
-                    raise ValueError(f"Refusing to overwrite unexpected model: {name}")
+            verify_model_files(directory, {name: (url, digest)})
+            if os.name == "posix":
+                target.chmod(0o644)
             continue
         temporary = None
         try:
@@ -44,7 +41,16 @@ def prepare(directory):
             with temporary.open("rb") as source:
                 if hashlib.file_digest(source, "sha256").hexdigest() != digest:
                     raise ValueError(f"Download checksum mismatch: {name}")
-            os.link(temporary, target)
+            if os.name == "posix":
+                temporary.chmod(0o644)
+            try:
+                if os.name == "nt":
+                    os.rename(temporary, target)  # Windows refuses an existing destination.
+                else:
+                    os.link(temporary, target)
+            except FileExistsError:
+                # Another installer may have published the same verified model.
+                verify_model_files(directory, {name: (url, digest)})
         finally:
             if temporary is not None and temporary.exists():
                 temporary.unlink()

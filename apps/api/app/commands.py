@@ -1,6 +1,7 @@
 """Explicit operator actions; never create or promote users during web startup."""
 
 from datetime import datetime
+import json
 import click
 from flask.cli import with_appcontext
 from app.extensions import db
@@ -9,6 +10,20 @@ from app.models import User
 
 
 def register_commands(app):
+    @app.cli.command("diagnose-camera")
+    @click.argument("operation", type=click.Choice(("check", "capture")))
+    @click.argument("device_id")
+    @with_appcontext
+    def diagnose_camera(operation, device_id):
+        """Check sampling mode or capture one fresh diagnostic image."""
+        from app.camera_capture import diagnostic_command
+
+        try:
+            result = diagnostic_command(operation, device_id)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(json.dumps(result))
+
     @app.cli.command("recover-account")
     @click.option("--username", required=True)
     @click.password_option()
@@ -75,17 +90,14 @@ def register_commands(app):
     @with_appcontext
     def create_admin(username, password):
         """Create a new administrator; existing accounts are never promoted."""
-        from app.validation import validate_username
+        from app.validation import validate_password, validate_username
         from werkzeug.exceptions import BadRequest
 
         try:
             validate_username(username)
+            validate_password(password)
         except BadRequest as exc:
             raise click.ClickException(exc.description) from exc
-        if not 12 <= len(password) or len(password.encode()) > 72:
-            raise click.ClickException(
-                "Password must contain at least 12 characters and at most 72 bytes"
-            )
         if User.query.filter_by(username=username).first():
             raise click.ClickException("Username already exists; no account was changed")
         db.session.add(

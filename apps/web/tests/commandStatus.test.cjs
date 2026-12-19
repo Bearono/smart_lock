@@ -1,7 +1,11 @@
 const assert = require('node:assert/strict')
-const { test } = require('node:test')
+const { before, test } = require('node:test')
 const fs = require('node:fs')
 const path = require('node:path')
+let helpers
+before(async () => {
+  helpers = await import('../src/features/door/commandStatus.js')
+})
 
 test('missing actuator receipt explains hardware boundary without reporting success', async () => {
   const state = tracker(async () => ({
@@ -10,18 +14,23 @@ test('missing actuator receipt explains hardware boundary without reporting succ
   state.instance.start()
   await flush()
   assert.equal(state.instance.status, 'failed')
-  assert.match(state.instance.failureMessage, /尚未接入锁具/)
+  assert.match(state.instance.detail, /尚未接入锁具/)
   assert.deepEqual(state.events, [['settled', 'failed']])
+})
+
+test('a revoked command retains its later historical execution receipt without changing the authorization state', async () => {
+  const state = tracker(async () => ({
+    data: { status: 'revoked', receipt_status: 'executed', execution_mode: 'SIMULATED' }
+  }))
+  state.instance.start()
+  await flush()
+  assert.equal(state.instance.status, 'revoked')
+  assert.match(state.instance.detail, /曾执行成功/)
 })
 
 function tracker(getCommand) {
   const root = path.join(__dirname, '../src')
-  const helpers = fs
-    .readFileSync(path.join(root, 'features/door/commandStatus.js'), 'utf8')
-    .replaceAll('export ', '')
-  const { commandLabels, normalizeCommandStatus, commandFailureMessage } = new Function(
-    helpers + '; return { commandLabels, normalizeCommandStatus, commandFailureMessage }'
-  )()
+  const { commandLabels, normalizeCommandStatus, commandDetail } = helpers
   const script = fs
     .readFileSync(path.join(root, 'features/door/CommandStatus.vue'), 'utf8')
     .match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -34,7 +43,7 @@ function tracker(getCommand) {
     'lock',
     'commandLabels',
     'normalizeCommandStatus',
-    'commandFailureMessage',
+    'commandDetail',
     'setTimeout',
     'clearTimeout',
     'Date',
@@ -43,7 +52,7 @@ function tracker(getCommand) {
     { getCommand },
     commandLabels,
     normalizeCommandStatus,
-    commandFailureMessage,
+    commandDetail,
     (fn) => {
       timers.push(fn)
       return timers.length

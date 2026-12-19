@@ -49,13 +49,14 @@ def door_names(ids):
 def enrollment_status(row):
     if row.status == "capturing" and row.updated_at < datetime.now() - timedelta(minutes=2):
         return "failed"
-    return "capturing" if row.status == "activating" else row.status
+    return row.status
 
 
 @enrollments_bp.get("/resident/overview")
 @jwt_required()
 def resident_overview():
     user = resident()
+    pending = db.session.get(FaceEnrollmentRequest, user.id)
     grants = {d.device_id for d in DeviceGrant.query.filter_by(user_id=user.id)}
     rows = {r.device_id: r for r in FaceEnrollment.query.filter_by(user_id=user.id)}
     ids = sorted(grants | rows.keys())
@@ -72,12 +73,17 @@ def resident_overview():
                 device_id=i,
                 display_name=names.get(i, i),
                 granted=i in grants and i in enabled,
+                enabled=i in enabled,
                 enrolled=bool(rows[i].revision) if i in rows else False,
                 enrollment_status=enrollment_status(rows[i]) if i in rows else "none",
+                request_ref=rows[i].updated_at.isoformat()
+                if i in rows and rows[i].status == "requested"
+                else None,
             )
             for i in ids
         ],
-        pending_request=bool(db.session.get(FaceEnrollmentRequest, user.id)),
+        pending_request=bool(pending),
+        request_ref=pending.requested_at.isoformat() if pending else None,
     )
 
 
@@ -86,9 +92,20 @@ def resident_overview():
 def request_enrollment():
     user = resident()
     lock_account(user.id)
+    db.session.refresh(user)
+    if user.status != "approved":
+        abort(403, description="Approved resident required")
     door = (request.get_json() or {}).get("device_id")
     if door is None:
-        if not db.session.get(FaceEnrollmentRequest, user.id):
+        assigned_request = FaceEnrollment.query.filter_by(
+            user_id=user.id, status="requested"
+        ).first()
+        jobs = FaceEnrollment.query.filter_by(user_id=user.id).filter(
+            FaceEnrollment.status.in_(("activating", "capturing"))
+        )
+        if any(enrollment_status(job) != "failed" for job in jobs):
+            abort(409, description="Registration in progress")
+        if not assigned_request and not db.session.get(FaceEnrollmentRequest, user.id):
             db.session.add(FaceEnrollmentRequest(user_id=user.id))
     else:
         if not validate_device_id(door):
@@ -96,14 +113,60 @@ def request_enrollment():
         row = db.session.get(FaceEnrollment, (user.id, door))
         if not row and not db.session.get(DeviceGrant, (user.id, door)):
             abort(403, description="Door not assigned")
+        provision = db.session.get(DeviceProvisioning, door)
+        if not provision or not provision.enabled:
+            abort(409, description="Device disabled")
         if not row:
             db.session.add(FaceEnrollment(user_id=user.id, device_id=door))
         elif row.status in ("activating", "capturing") and enrollment_status(row) != "failed":
             abort(409, description="Registration in progress")
         else:
             row.status = "requested"
+        FaceEnrollmentRequest.query.filter_by(user_id=user.id).delete()
     db.session.commit()
     return jsonify(status="requested")
+
+
+@enrollments_bp.post("/resident/enrollments/cancel")
+@jwt_required()
+def cancel_request():
+    return close_request(resident().id, "ENROLLMENT_CANCELLED")
+
+
+@enrollments_bp.post("/admin/enrollments/decline")
+@admin_required
+def decline_request():
+    return close_request(request.get_json().get("user_id"), "ENROLLMENT_DECLINED")
+
+
+def close_request(user_id, action):
+    data = request.get_json()
+    door, ref = data.get("device_id"), data.get("request_ref")
+    if (
+        type(user_id) is not int
+        or not isinstance(ref, str)
+        or (door is not None and not validate_device_id(door))
+    ):
+        abort(400, description="Invalid enrollment request")
+    lock_account(user_id)
+    actor = current_user().username
+    user = db.session.get(User, user_id)
+    if not user:
+        abort(404, description="User not found")
+    # A stale browser tab must never close a newer request or cancel a capture.
+    if door is None:
+        pending = db.session.get(FaceEnrollmentRequest, user_id)
+        if not pending or pending.requested_at.isoformat() != ref:
+            abort(409, description="Enrollment request changed")
+        db.session.delete(pending)
+    else:
+        row = db.session.get(FaceEnrollment, (user_id, door))
+        if not row or row.status != "requested" or row.updated_at.isoformat() != ref:
+            abort(409, description="Enrollment request changed")
+        row.status = "completed" if row.revision else "none"
+    db.session.add(AccessLog(action=f"{action}:{user.username}", username=actor, device_id=door))
+    db.session.commit()
+    return jsonify(status="closed")
 
 
 @enrollments_bp.get("/admin/enrollments")
@@ -125,6 +188,8 @@ def list_enrollments():
             display_name=names.get(r.device_id, r.device_id),
             enrolled=bool(r.revision),
             status=enrollment_status(r),
+            resume_attempt=r.attempt if r.status == "activating" else None,
+            request_ref=r.updated_at.isoformat() if r.status == "requested" else None,
             updated_at=timestamp(r.updated_at),
         )
         for r, name in records
@@ -137,11 +202,30 @@ def list_enrollments():
             display_name=None,
             enrolled=False,
             status="requested",
+            request_ref=r.requested_at.isoformat(),
             updated_at=timestamp(r.requested_at),
         )
         for r, name in waiting
     )
     return jsonify(items=sorted(items, key=lambda r: r["updated_at"], reverse=True))
+
+
+def prepared_enrollment_expired(error):
+    if (
+        not isinstance(error, requests.HTTPError)
+        or error.response is None
+        or error.response.status_code != 409
+    ):
+        return False
+    try:
+        reply = error.response.json()
+    except ValueError:
+        return False
+    # Older devices report the same condition without a machine-readable code.
+    return isinstance(reply, dict) and (
+        reply.get("code") == "ENROLLMENT_EXPIRED"
+        or reply.get("msg") == "Prepared enrollment expired"
+    )
 
 
 def device_operation(device_id, origin, operation, payload):
@@ -157,6 +241,8 @@ def device_operation(device_id, origin, operation, payload):
         timeout=(3, 32 if operation == "prepare" else 8),
     )
     result.raise_for_status()
+    if result.status_code != 200:
+        raise ValueError("Unexpected enrollment response")
     proof = signature(
         secret,
         "RESPONSE",
@@ -185,6 +271,7 @@ def active_job(user_id, door, attempt):
     if (
         not row
         or row.attempt != attempt
+        or enrollment_status(row) not in ("capturing", "activating", "completed")
         or not provision
         or not provision.enabled
         or db.session.get(User, user_id, populate_existing=True).status != "approved"
@@ -218,6 +305,19 @@ def supervise(*, importing):
         abort(409, description="Approved resident and enabled door required")
     username, origin = user.username, provision.service_url
     row = db.session.get(FaceEnrollment, (user_id, door))
+    if "resume_attempt" in data:
+        if (
+            importing
+            or not row
+            or not row.attempt
+            or data["resume_attempt"] != row.attempt
+            or row.status not in ("activating", "completed")
+        ):
+            abort(409, description="Enrollment is no longer active")
+        if row.status == "completed":
+            return jsonify(status="completed", enrolled=True)
+    if importing and row and row.status == "activating":
+        abort(409, description="Confirm pending activation first")
     if not row:
         row = FaceEnrollment(user_id=user_id, device_id=door)
         db.session.add(row)
@@ -236,6 +336,10 @@ def supervise(*, importing):
     attempt, candidate = row.attempt, row.candidate
     payload = {"username": template_name, "attempt": attempt}
     try:
+        # Transfer the general request to its door atomically. A later
+        # cancellation cannot claim success once camera work has begun.
+        if not resume:
+            FaceEnrollmentRequest.query.filter_by(user_id=user_id).delete()
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -259,11 +363,7 @@ def supervise(*, importing):
         if row.status == "completed":
             return jsonify(status="completed", enrolled=True)
         # A lost activation reply is recoverable: retry the same prepared revision.
-        if row.status != "activating" or (
-            isinstance(exc, requests.HTTPError)
-            and exc.response is not None
-            and exc.response.status_code == 409
-        ):
+        if row.status != "activating" or prepared_enrollment_expired(exc):
             row.status, row.candidate = "failed", None
             if not row.revision:
                 row.template_name = None
@@ -273,8 +373,7 @@ def supervise(*, importing):
     if row.status == "completed":
         return jsonify(status="completed", enrolled=True)
     row.revision, row.candidate, row.status = candidate, None, "completed"
-    FaceEnrollmentRequest.query.filter_by(user_id=user_id).delete()
     action = "ENROLLMENT_IMPORTED" if importing else "ENROLLMENT_COMPLETED"
-    db.session.add(AccessLog(action=f"{action}:{username}"[:100], username=actor, device_id=door))
+    db.session.add(AccessLog(action=f"{action}:{username}", username=actor, device_id=door))
     db.session.commit()
     return jsonify(status="completed", enrolled=True)

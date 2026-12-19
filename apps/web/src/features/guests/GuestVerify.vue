@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import type { UnlockCredential } from '../door/contracts'
-import { ref, reactive, toRefs, onScopeDispose } from 'vue'
+import { reactive, toRefs, onScopeDispose } from 'vue'
 import { mfa, lock } from '../../shared/api/index.ts'
 import { createGuestFlow } from './guestFlow.js'
 import CommandStatus from '../door/CommandStatus.vue'
 import AppIcon from '../../shared/ui/AppIcon.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
-import AppDialog from '../../shared/ui/AppDialog.vue'
 const state = reactive({
   code: '',
   busy: false,
@@ -16,32 +15,17 @@ const state = reactive({
   commandId: '',
   status: 'pending',
   stage: 'idle',
+  retryAt: 0,
   uncertain: false,
   disposed: false
 })
 const { code, busy, error, credential, receipt, commandId, status, stage, uncertain } =
   toRefs(state)
-const restartOpen = ref(false)
 const flow = createGuestFlow(state, {
   verifyGuest: mfa.verifyGuest,
   consumeToken: lock.consumeToken,
   queryOutcome: lock.getTokenCommand
 })
-async function verify() {
-  if (busy.value || !code.value.trim()) return
-  if (uncertain.value && !credential.value) {
-    restartOpen.value = true
-    return
-  }
-  await flow.submit()
-}
-async function submit() {
-  restartOpen.value = false
-  await flow.submit()
-}
-function reset() {
-  flow.reset()
-}
 onScopeDispose(flow.dispose)
 </script>
 <template>
@@ -60,7 +44,7 @@ onScopeDispose(flow.dispose)
         <div class="step step--active">01 · 验证凭证</div>
         <div class="step" :class="{ 'step--active': !!commandId }">02 · 执行确认</div>
       </div>
-      <form v-if="!commandId" class="form-section" @submit.prevent="verify">
+      <form v-if="!commandId" class="form-section" @submit.prevent="flow.submit()">
         <div class="field">
           <label for="guest-code">访客凭证</label>
           <input
@@ -70,7 +54,7 @@ onScopeDispose(flow.dispose)
             spellcheck="false"
             placeholder="粘贴或输入访客凭证"
             required
-            :disabled="busy || !!credential"
+            :disabled="busy || !!credential || uncertain"
           />
         </div>
         <InlineNotice v-if="error" :tone="uncertain || credential ? 'warning' : 'danger'">
@@ -83,15 +67,17 @@ onScopeDispose(flow.dispose)
           :aria-label="stage === 'verify' ? '正在验证凭证' : '正在提交命令'"
         />
         <p v-if="credential" class="subtext mono">目标设备：{{ credential.device_id }}</p>
-        <button class="button button--primary" :disabled="busy || !code.trim()">
+        <button class="button button--primary" :disabled="busy || !!state.retryAt || !code.trim()">
           {{
-            busy
-              ? stage === 'verify'
-                ? '正在验证凭证…'
-                : '正在提交命令…'
-              : credential
-                ? '恢复原命令结果'
-                : '验证并申请开门'
+            state.retryAt
+              ? '请稍候再试'
+              : busy
+                ? stage === 'verify'
+                  ? '正在验证凭证…'
+                  : '正在提交命令…'
+                : credential || uncertain
+                  ? '继续本次通行'
+                  : '验证并申请开门'
           }}
         </button>
         <p class="subtext">验证通过时会使用一次验证额度。请勿反复提交或刷新页面。</p>
@@ -103,7 +89,11 @@ onScopeDispose(flow.dispose)
           :credential="receipt || undefined"
           @settled="status = $event"
         />
-        <button v-if="!['pending', 'unknown'].includes(status)" class="button" @click="reset">
+        <button
+          v-if="!['pending', 'unknown'].includes(status)"
+          class="button"
+          @click="flow.reset()"
+        >
           验证其他凭证
         </button>
         <p v-else class="subtext">请先确认当前操作结果。</p>
@@ -112,16 +102,5 @@ onScopeDispose(flow.dispose)
         <RouterLink to="/">返回账户登录</RouterLink>
       </div>
     </main>
-    <AppDialog v-if="restartOpen" title="再次验证前请核查" @close="restartOpen = false">
-      <div class="stack">
-        <p>
-          上一次验证响应丢失，可能已经消耗一次验证额度。请先向邀请人核查或检查设备状态，再决定是否重新验证。
-        </p>
-        <div class="button-group">
-          <button class="button button--primary" @click="submit">已核查，重新验证</button>
-          <button class="button" @click="restartOpen = false">返回</button>
-        </div>
-      </div>
-    </AppDialog>
   </div>
 </template>

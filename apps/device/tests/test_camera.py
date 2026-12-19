@@ -15,6 +15,20 @@ from camera_core import CameraManager
 
 
 class CameraTests(unittest.TestCase):
+    def test_feed_retries_after_a_driver_exception(self):
+        from live_camera import CameraFeed
+
+        source = Mock(capture_timeout=1)
+        source.capture_frame.side_effect = [OSError("camera restarting"), "fresh"]
+        feed = CameraFeed(source, interval=5)
+        with self.assertLogs("live_camera", level="ERROR"):
+            feed.start()
+            try:
+                self.assertEqual(feed.next_after(1, timeout=4).image, "fresh")
+            finally:
+                feed.close()
+        source.close.assert_called_once()
+
     def test_explicit_csi_backend_never_falls_back_to_wrong_video_node(self):
         with patch.dict(os.environ, {"SMART_LOCK_CAMERA_BACKEND": "picamera2"}):
             manager = CameraManager()

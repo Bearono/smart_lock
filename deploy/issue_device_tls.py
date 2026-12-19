@@ -68,9 +68,10 @@ def main():
         ),
     }
     for name, content in files.items():
-        with (directory / name).open("xb") as file:
+        mode = 0o600 if name.endswith(".key") else 0o644
+        fd = os.open(directory / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+        with os.fdopen(fd, "wb") as file:
             file.write(content)
-        os.chmod(directory / name, 0o444)
     print("Device certificate issued. Transfer only device.crt, device.key and ca.crt to the Pi.")
 
 

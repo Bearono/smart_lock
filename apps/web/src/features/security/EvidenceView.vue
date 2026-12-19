@@ -7,6 +7,15 @@ import PageHeading from '../../shared/ui/PageHeading.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
 const resource = useResource<Evidence | null>(admin.evidence, null)
 const { data, loading, error } = resource
+const verificationLabels = {
+  passed: '当前版本的软件检查已通过',
+  failed: '本轮软件检查未通过',
+  running: '本轮检查尚无最终结果',
+  mismatch: '这份报告对应其他版本',
+  unidentified: '当前服务缺少构建标识，无法核对版本',
+  invalid: '报告损坏，无法读取',
+  missing: '暂无软件检查报告'
+}
 function refresh() {
   return resource.load()
 }
@@ -20,8 +29,8 @@ onMounted(refresh)
   <div v-if="data" class="stack">
     <section class="panel">
       <div class="panel-head"><h3>离线软件验收报告</h3></div>
+      <p class="panel-body" role="status">{{ verificationLabels[data.verification_status] }}</p>
       <div v-if="data.verification" class="panel-body stack">
-        <p>{{ data.verification.passed ? '所列软件检查已通过' : '报告包含未通过检查' }}</p>
         <dl class="detail-list">
           <dt>生成时间</dt>
           <dd>{{ data.verification.created_at }}</dd>
@@ -38,7 +47,6 @@ onMounted(refresh)
           {{ check.name }} · {{ check.exit_code === 0 ? '通过' : '未通过' }}
         </p>
       </div>
-      <p v-else class="panel-body subtext">暂无软件检查报告</p>
     </section>
     <section class="panel">
       <div class="panel-head">

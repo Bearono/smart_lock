@@ -1,6 +1,7 @@
 """One camera owner per worker. Frames are transient and readers never reopen the camera."""
 
 from dataclasses import dataclass
+import logging
 from threading import Condition, Event, Thread
 import time
 
@@ -25,7 +26,11 @@ class CameraFeed:
 
     def _run(self):
         while not self._stop.is_set():
-            image = self.source.capture_frame()
+            try:
+                image = self.source.capture_frame()
+            except Exception:
+                logging.getLogger(__name__).exception("Camera unavailable, retrying capture")
+                image = None
             with self._ready:
                 self._sequence += 1
                 self._frame = (

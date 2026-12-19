@@ -9,6 +9,8 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
+import tempfile
 from pathlib import Path
 import shutil
 import urllib.request
@@ -41,29 +43,51 @@ def main():
                 content = response.read(8 * 1024 * 1024 + 1)
             if hashlib.sha256(content).hexdigest() != digest:
                 raise ValueError(f"Upstream checksum failed: {name}")
-            path.write_bytes(content)
+            with tempfile.TemporaryDirectory(dir=args.cache) as workspace:
+                staged = Path(workspace) / name
+                staged.write_bytes(content)
+                try:
+                    if os.name == "nt":
+                        staged.rename(path)
+                    else:
+                        os.link(staged, path)
+                except FileExistsError:
+                    pass  # A concurrent download is checked below.
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Cached checksum failed: {name}")
+    args.output.mkdir(parents=True, exist_ok=True)
+    destination = args.output / "minifasnet-v2.onnx"
+    if destination.exists():
+        raise FileExistsError(destination)
+    with tempfile.TemporaryDirectory(prefix=".pad-export-", dir=args.output) as workspace:
+        staging = Path(workspace)
+        report = export(args.cache, staging)
+        # Publish provenance first; a final model name always denotes a verified export.
+        for name in ("MINIFASNET-LICENSE", "pad-export.json"):
+            os.replace(staging / name, args.output / name)
+        if os.name == "nt":
+            (staging / destination.name).rename(destination)
+        else:
+            os.link(staging / destination.name, destination)
+    print(json.dumps(report, indent=2))
+
+
+def export(cache, staging):
     import torch
     import cv2
     import numpy as np
     import onnx
 
-    spec = importlib.util.spec_from_file_location(
-        "audited_minifasnet", args.cache / "MiniFASNet.py"
-    )
+    spec = importlib.util.spec_from_file_location("audited_minifasnet", cache / "MiniFASNet.py")
     source = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(source)
     torch.set_num_threads(1)
     model = source.MiniFASNetV2(conv6_kernel=(5, 5)).eval()
-    state = torch.load(args.cache / "model.pth", map_location="cpu", weights_only=True)
+    state = torch.load(cache / "model.pth", map_location="cpu", weights_only=True)
     model.load_state_dict(
         {key.removeprefix("module."): value for key, value in state.items()}, strict=True
     )
-    args.output.mkdir(parents=True, exist_ok=True)
-    target = args.output / "minifasnet-v2.onnx"
-    if target.exists():
-        raise ValueError("Output exists; refuse replacement")
+    target = staging / "minifasnet-v2.onnx"
     example = torch.from_numpy(
         np.random.default_rng(42).integers(0, 256, (1, 3, 80, 80)).astype(np.float32)
     )
@@ -94,7 +118,7 @@ def main():
         raise ValueError(
             "Export differs from the pinned device artifact; review environment before deployment"
         )
-    shutil.copyfile(args.cache / "LICENSE", args.output / "MINIFASNET-LICENSE")
+    shutil.copyfile(cache / "LICENSE", staging / "MINIFASNET-LICENSE")
     report = {
         "upstream_commit": COMMIT,
         "upstream_weights_sha256": ASSETS["model.pth"][1],
@@ -106,8 +130,8 @@ def main():
         "crop_scale": 2.7,
         "scope": "export parity only; not a biometric attack evaluation",
     }
-    (args.output / "pad-export.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(json.dumps(report, indent=2))
+    (staging / "pad-export.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
 
 
 if __name__ == "__main__":

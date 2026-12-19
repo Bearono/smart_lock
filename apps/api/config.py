@@ -11,8 +11,9 @@ class Config:
     # Declare the timezone of existing naive database values; never guess it during upgrades.
     SERVER_TIMEZONE = os.environ.get("SMART_LOCK_SERVER_TIMEZONE") or None
     SECURITY_REPORT_PATH = os.environ.get(
-        "SMART_LOCK_SECURITY_REPORT_PATH", "/data/security-report.json"
+        "SMART_LOCK_SECURITY_REPORT_PATH", "/run/smartlock-evidence/security-report.json"
     )
+    BUILD_DIGEST_PATH = "/app/source.sha256"
     DEPLOYMENT_ENV = os.environ.get("SMART_LOCK_ENV", "development")
     TRUST_PROXY = os.environ.get("TRUST_PROXY", "false").lower() == "true"
     AUTO_INIT_DB = os.environ.get("SMART_LOCK_AUTO_INIT_DB", "false").lower() == "true"
@@ -55,6 +56,7 @@ class Config:
     SMTP_PORT = int(os.environ.get("SMTP_PORT", "465"))
     SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "")
     SENDER_PASSWORD = secret("SENDER_PASSWORD") or ""
+    MAIL_CREDENTIAL_CONFIGURED = os.environ.get("SMART_LOCK_MAIL_CREDENTIAL_CONFIGURED") == "true"
     RECEIVER_EMAIL = os.environ.get("RECEIVER_EMAIL", "")
 
     DEVICE_SERVICE_SCHEME = os.environ.get("DEVICE_SERVICE_SCHEME", "http")

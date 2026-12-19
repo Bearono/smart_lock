@@ -12,7 +12,11 @@ const artifacts = path.resolve(__dirname, '../../test-artifacts')
 async function capture(page, name) {
   await fs.mkdir(artifacts, { recursive: true })
   await page.evaluate(() => document.fonts.ready)
-  await page.screenshot({ path: path.join(artifacts, `${name}.png`), fullPage: true })
+  await page.screenshot({
+    path: path.join(artifacts, `${name}.png`),
+    fullPage: true,
+    mask: [page.locator('.auth-qr, .secret-code, input[type="password"], #login-totp, #guest-code')]
+  })
   assert.ok(
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
     `${name} must fit the viewport`
@@ -65,32 +69,69 @@ async function run() {
   )
   await page.reload()
   await page.getByRole('heading', { name: '工作台', exact: true }).waitFor()
+  await page.locator('a[href="/admin/alerts"] strong', { hasText: /^21$/ }).waitFor()
+  await page.goto(base + '/admin/alerts')
+  await page.getByRole('button', { name: '下一页' }).click()
+  await page.getByText('共 21 条 · 第 2 / 2 页').waitFor()
+  await page.getByRole('button', { name: '查看与处理' }).click()
+  await page.getByText('无投递记录').waitFor()
+  const dialog = page.getByRole('dialog', { name: '报警详情' })
+  await dialog.evaluate((el) =>
+    Promise.all(el.getAnimations().map((animation) => animation.finished))
+  )
+  const [resolution] = await Promise.all([
+    page.waitForResponse(
+      (res) => res.request().method() === 'PATCH' && res.url().includes('/api/alarms/')
+    ),
+    dialog.getByRole('button', { name: '标记已解决' }).click()
+  ])
+  assert.equal(resolution.status(), 200)
+  await page.locator('tbody tr').nth(19).waitFor()
+  assert.equal(await page.getByRole('button', { name: '下一页' }).count(), 0)
+  await page.getByLabel('处理状态').selectOption('resolved')
+  await page.getByText('验收报警 1', { exact: true }).waitFor()
+  assert.equal(await page.locator('tbody tr').count(), 1)
   const context = await browser.newContext()
   const resident = await context.newPage()
+  resident.on('pageerror', (error) => errors.push(error.message))
   await resident.goto(base)
   await resident.getByLabel('用户名', { exact: true }).fill('qa_resident')
   await resident.getByLabel('密码', { exact: true }).fill('local-qa-password')
   await resident.getByRole('button', { name: '登录', exact: true }).click()
   await resident.waitForURL('**/resident')
+  await resident.goto(base)
+  await resident.waitForURL('**/resident')
   await resident.getByText('已授权', { exact: true }).waitFor()
   assert.equal((await context.request.get(base + '/api/admin/users')).status(), 403)
   assert.equal(await resident.getByRole('button', { name: /开门|拍照|上锁/ }).count(), 0)
   await resident.goto(base + '/resident/profile')
-  await resident.getByRole('button', { name: '申请登记', exact: true }).click()
-  await resident.getByText('已提交登记申请', { exact: true }).waitFor()
+  async function requestEnrollment() {
+    await resident.getByRole('button', { name: '申请登记', exact: true }).click()
+    await resident.getByText('已提交登记申请', { exact: true }).waitFor()
+  }
+  await requestEnrollment()
+  await resident.getByRole('button', { name: '撤回申请' }).click()
+  await resident.getByText('已撤回登记申请').waitFor()
+  await requestEnrollment()
   await page.goto(base + '/admin')
   await page.getByRole('link', { name: /qa_resident/ }).click()
+  await page.getByRole('button', { name: '退回申请' }).click()
+  await page.getByText('已退回登记申请').waitFor()
+  await resident.reload()
+  await requestEnrollment()
+  await page.reload()
+  await page.getByRole('button', { name: '退回申请' }).waitFor()
   await page.getByRole('button', { name: '撤销权限' }).click()
-  await page.getByRole('button', { name: '授予权限' }).first().waitFor()
+  await page.getByRole('button', { name: '授予权限' }).nth(1).waitFor()
   await resident.goto(base + '/resident')
   await resident.getByText('未授权', { exact: true }).waitFor()
   await context.close()
   await page.getByRole('link', { name: '访客凭证', exact: true }).click()
   await page.getByRole('button', { name: '创建访客凭证' }).click()
-  await page.getByLabel('访客名称', { exact: false }).fill('隔离验收访客')
   await page.getByRole('button', { name: '确认创建' }).click()
   const passCode = await page.locator('.secret-code').textContent()
   await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByText('未命名访客', { exact: true }).waitFor()
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   await page.getByRole('button', { name: '确认撤销' }).click()
   await page.getByText('已撤销', { exact: true }).waitFor()
@@ -103,7 +144,7 @@ async function run() {
   assert.equal(await page.locator('.command-status').count(), 0)
   assert.deepEqual(errors, [])
   console.log(
-    'Real backend integration passed: admin MFA, resident password login, role isolation, enrollment request, access revocation and guest credential lifecycle.'
+    'Real backend integration passed: admin MFA, alarm pagination and resolution, resident login, role isolation, enrollment request, withdrawal, decline and resubmission, access revocation and unnamed guest lifecycle.'
   )
   await browser.close()
 }

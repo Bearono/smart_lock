@@ -44,7 +44,10 @@ def l2_normalize(embedding: np.ndarray) -> np.ndarray:
 def cosine_similarity(first: np.ndarray, second: np.ndarray) -> float:
     """Compare validated face vectors without depending on enrollment CLI tools."""
     denominator = np.linalg.norm(first) * np.linalg.norm(second)
-    return float(np.dot(first, second) / denominator) if denominator else 0.0
+    if not denominator:
+        return 0.0
+    # Float32 round-off on identical templates can exceed 1 by one ULP.
+    return float(np.clip(np.dot(first, second) / denominator, -1.0, 1.0))
 
 
 def _read_image(image_path: str) -> Optional[np.ndarray]:

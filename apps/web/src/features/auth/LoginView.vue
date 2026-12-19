@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { ref, reactive, watch, onScopeDispose } from 'vue'
 import { isAxiosError } from 'axios'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { auth } from '../../shared/api/index.ts'
-import { setAccount, workspacePath } from '../../shared/lib/account.ts'
+import { newPasswordError, setAccount, workspacePath } from '../../shared/lib/account.ts'
 import { errorMessage } from '../../shared/lib/presentation.js'
 import AppIcon from '../../shared/ui/AppIcon.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
 const router = useRouter()
+const route = useRoute()
 const mode = ref('login'),
   step = ref(0),
   busy = ref(false),
-  error = ref(''),
+  error = ref(route.query.step === 'verify' ? '上次身份验证已中断，请重新输入账号密码。' : ''),
   success = ref('')
 const preToken = ref(''),
   needsBind = ref(false),
@@ -38,6 +39,7 @@ function back() {
   step.value = 0
   mode.value = 'login'
   error.value = ''
+  if (route.query.step) void router.replace({ name: 'UserLogin' })
 }
 function registerMode() {
   back()
@@ -65,6 +67,7 @@ async function prelogin() {
     role.value = response.data.role || 'user'
     form.password = ''
     step.value = 1
+    await router.replace({ name: 'UserLogin', query: { step: 'verify' } })
   } catch (failure) {
     const response = isAxiosError(failure) ? failure.response : undefined
     if (!disposed)
@@ -100,6 +103,7 @@ async function verify() {
     if (response?.data?.restart_login) {
       clearEnrollment()
       step.value = 0
+      await router.replace({ name: 'UserLogin' })
     }
   } finally {
     if (!disposed) busy.value = false
@@ -113,10 +117,8 @@ async function register() {
     error.value = '两次密码不一致'
     return
   }
-  if (form.password.length < 12 || new TextEncoder().encode(form.password).length > 72) {
-    error.value = '密码至少 12 个字符，最多 72 字节'
-    return
-  }
+  error.value = newPasswordError(form.password)
+  if (error.value) return
   busy.value = true
   try {
     await auth.register(form.username, form.password)
@@ -163,7 +165,7 @@ onScopeDispose(() => {
               id="login-username"
               v-model="form.username"
               autocomplete="username"
-              maxlength="80"
+              maxlength="160"
               placeholder="输入用户名"
               required
               :disabled="busy"

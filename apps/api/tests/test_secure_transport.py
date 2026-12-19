@@ -232,8 +232,9 @@ with app.app_context():
         transmitter = module.NetworkTransmitter("http://backend", device_id="test_device")
         calls = []
 
-        def send(url, json, timeout, verify):
+        def send(url, json, timeout, verify, allow_redirects):
             self.assertTrue(verify)
+            self.assertFalse(allow_redirects)
             endpoint = url.removeprefix("http://backend")
             calls.append(endpoint)
             with self.app.test_client() as client:
@@ -298,6 +299,7 @@ class DeviceRecoveryTests(unittest.TestCase):
     def test_ambiguous_or_business_errors_never_retry_or_downgrade(self):
         for outcome in (
             requests.Timeout("timeout"),
+            self.response(307, {"status": "success"}),
             self.response(500, {"msg": "storage error"}),
             self.response(401, {"msg": "Face verification failed"}),
             self.response(400, {"code": "SECURE_MESSAGE_REPLAY"}),

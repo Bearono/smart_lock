@@ -42,7 +42,12 @@ class CommandExecutorTests(unittest.TestCase):
         self.make_executor().run_once()
         self.actuator.set_state.assert_called_once_with("UNLOCKED")
         self.transmitter.acknowledge_command.assert_called_once_with(
-            "a" * 32, "executed", "UNLOCKED", failure_reason=None, execution_mode="UNKNOWN"
+            "a" * 32,
+            "executed",
+            "UNLOCKED",
+            failure_reason=None,
+            execution_mode="UNKNOWN",
+            executed_at=1000,
         )
 
     def test_lost_receipt_retries_without_reexecution_even_if_sync_fails(self):
@@ -55,14 +60,16 @@ class CommandExecutorTests(unittest.TestCase):
         self.actuator.set_state.assert_called_once()
 
     def test_reservation_is_committed_before_driver_io(self):
+        reservations = []
+
         def inspect(target):
             with closing(sqlite3.connect(self.path)) as connection:
-                self.assertEqual(
-                    connection.execute("SELECT status FROM executions").fetchone(), ("executing",)
-                )
+                reservations.append(connection.execute("SELECT status FROM executions").fetchone())
 
         self.actuator.set_state.side_effect = inspect
         self.executor.run_once()
+        self.assertEqual(reservations, [("executing",)])
+        self.assertEqual(self.transmitter.acknowledge_command.call_args.args[1], "executed")
 
     def test_process_interruption_is_not_resumed(self):
         self.actuator.set_state.side_effect = KeyboardInterrupt()
@@ -75,7 +82,7 @@ class CommandExecutorTests(unittest.TestCase):
         self.actuator.set_state.assert_called_once()
         self.transmitter.acknowledge_command.assert_called_once_with(
             "a" * 32,
-            "failed",
+            "unconfirmed",
             "UNKNOWN",
             failure_reason="COMMAND_INTERRUPTED",
             execution_mode="UNKNOWN",

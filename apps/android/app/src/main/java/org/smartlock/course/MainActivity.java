@@ -49,10 +49,12 @@ public final class MainActivity extends Activity {
     private WebView web;
     private OriginPolicy policy;
     private boolean settingsVisible = true, loadFailed, destroyed, clearing;
+    private boolean verificationPage;
     private final Runnable loadTimeout = () -> fail("连接超时", "请检查网络和服务是否运行，然后重试。");
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        verificationPage = state != null && state.getBoolean("verificationPage");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout root = column();
         root.setBackgroundColor(0xfff5f6f8);
@@ -127,7 +129,6 @@ public final class MainActivity extends Activity {
         });
         addAction(card, returnButton);
         addAction(body, button("清除本机登录状态", false, this::confirmClearSession));
-        body.addView(text("SmartLock 1.1 · 智能门锁", 12, MUTED));
         connectionPage = scroll(body);
         content.addView(connectionPage);
     }
@@ -161,6 +162,7 @@ public final class MainActivity extends Activity {
             return;
         }
         destroyWeb();
+        if (!previous.equals(selected.origin()) && !previous.isEmpty()) verificationPage = false;
         policy = selected;
         Runnable open = () -> {
             if (destroyed) return;
@@ -237,6 +239,9 @@ public final class MainActivity extends Activity {
                 connectionStatus.setText("已连接");
                 CookieManager.getInstance().flush();
             }
+            @Override public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+                if (view == web) verificationPage = (selected.origin() + "/?step=verify").equals(url);
+            }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 if (view == web) {
                     destroyWeb();
@@ -265,7 +270,7 @@ public final class MainActivity extends Activity {
         beginLoading();
         showSettings(false);
         // Always load the home GET. Never resubmit a POST or repeat a door command.
-        web.loadUrl(policy.origin() + "/");
+        web.loadUrl(policy.origin() + (verificationPage ? "/?step=verify" : "/"));
     }
 
     private void fail(String title, String detail) {
@@ -298,6 +303,7 @@ public final class MainActivity extends Activity {
     }
 
     private void clearSession(Runnable complete) {
+        verificationPage = false;
         clearing = true;
         connectButton.setEnabled(false);
         WebStorage.getInstance().deleteAllData();
@@ -342,6 +348,10 @@ public final class MainActivity extends Activity {
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config); content.requestLayout(); if (web != null) web.invalidate();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("verificationPage", verificationPage);
     }
     @Override protected void onStop() { if (web != null) web.onPause(); CookieManager.getInstance().flush(); super.onStop(); }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }

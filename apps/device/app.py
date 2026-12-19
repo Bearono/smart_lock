@@ -25,6 +25,9 @@ from recognize import reload_templates  # noqa: E402
 
 
 app = Flask(__name__)
+app.config["ENTRY_MODE"] = os.environ.get("SMART_LOCK_ENTRY_MODE", "automatic")
+if app.config["ENTRY_MODE"] not in ("automatic", "diagnostic"):
+    raise ValueError("SMART_LOCK_ENTRY_MODE must be automatic or diagnostic")
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 transmitter = NetworkTransmitter(remote_url=BACKEND_URL)
@@ -94,6 +97,7 @@ def index():
 def software_readiness():
     """Configuration readiness only; physical camera/lock state comes from heartbeat."""
     from model_manifest import verify_models
+    from face_embedding import load_models
     from paths import models_dir
     from template_store import load_templates
 
@@ -103,10 +107,11 @@ def software_readiness():
             from anti_spoof import verify_pad_model
 
             verify_pad_model()
+        load_models()
         templates = load_templates()
         if not templates:
             return jsonify(status="ok", scope="enrollment", enrolled=0)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError, ImportError):
         return jsonify(status="not_ready", reason="face_assets_invalid", scope="software"), 503
     return jsonify(status="ok", scope="software"), 200
 
@@ -116,6 +121,13 @@ def reload_face_templates():
     """录入新人脸模板后，调用此接口刷新进程内缓存，无需重启服务。"""
     reload_templates()
     return jsonify({"status": "success", "msg": "Templates reloaded"}), 200
+
+
+@app.post("/diagnostics/capture")
+def diagnostic_capture():
+    if app.config["ENTRY_MODE"] != "diagnostic" or entry_worker.stage != "diagnostic":
+        return jsonify(msg="Camera diagnostic mode is required"), 409
+    return upload_raw_image()
 
 
 @app.route("/capture_and_send", methods=["POST"])

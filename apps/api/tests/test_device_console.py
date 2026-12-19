@@ -115,6 +115,29 @@ class DeviceConsoleTests(unittest.TestCase):
             self.state.start("unexpected")
         self.controller.capture.assert_not_called()
 
+    def test_negative_and_positive_samples_are_graded_against_the_selected_scenario(self):
+        for label, count, identified, expected, passed in (
+            ("empty", 0, False, "rejected", True),
+            ("empty", 1, False, "rejected", False),
+            ("multiple", 2, False, "rejected", True),
+            ("multiple", 0, False, "rejected", False),
+            ("screen_photo", 1, True, "rejected", False),
+            ("print_photo", 1, False, "rejected", True),
+            ("live_dim", 0, False, "accepted", False),
+        ):
+            with self.subTest(label=label):
+                self.controller.analyze.return_value = {
+                    "face_count": count,
+                    "identity": "admin" if identified else None,
+                    "similarity": float(identified),
+                    "pad_score": float(identified),
+                }
+                self.state._capture(label)
+                item = self.state.snapshot()["history"][0]
+                self.assertEqual(item["recognition"], "accepted" if identified else "rejected")
+                self.assertEqual(item["expected_recognition"], expected)
+                self.assertEqual(item["sample_passed"], passed)
+
 
 if __name__ == "__main__":
     unittest.main()

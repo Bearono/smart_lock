@@ -2,10 +2,8 @@
 
 import base64
 from io import BytesIO
-from pathlib import Path
 import uuid
 import warnings
-from flask import current_app
 from PIL import Image, UnidentifiedImageError
 from app.extensions import db
 from app.models import MediaAsset
@@ -35,8 +33,11 @@ def save_snapshot_image(image_b64, prefix="snapshot", device_id=None):
     ) as exc:
         raise ValueError("Invalid image") from exc
     filename = uuid.uuid4().hex + ".jpg"
-    directory = Path(current_app.config["UPLOAD_FOLDER"])
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / filename).write_bytes(protect(output.getvalue(), filename, device_id))
-    db.session.add(MediaAsset(filename=filename, device_id=device_id))
+    db.session.add(
+        MediaAsset(
+            filename=filename,
+            device_id=device_id,
+            encrypted_content=protect(output.getvalue(), filename, device_id),
+        )
+    )
     return "/api/media/" + filename

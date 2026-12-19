@@ -101,6 +101,35 @@ test('lost consumption response returns the original receipt', async () => {
   assert.equal(result.command_id, 'original-command')
   assert.equal(result.hardware_confirmed, false)
 })
+
+test('a limited visitor retries the same reservation after the server delay, even when the token expires', async (t) => {
+  const { createGuestFlow } = await modules()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 })
+  const ids = [],
+    tokens = []
+  const current = state()
+  const flow = createGuestFlow(current, {
+    verifyGuest: async (_code, id) => {
+      ids.push(id)
+      return { data: { ...credential, unlock_token: 'token-' + ids.length, expires_in: 1 } }
+    },
+    consumeToken: async (token) => {
+      tokens.push(token)
+      if (tokens.length === 1) throw { response: { status: 429, headers: { 'retry-after': '2' } } }
+      return accepted
+    }
+  })
+  await flow.submit()
+  assert.equal(current.credential.unlock_token, 'token-1')
+  await flow.submit()
+  assert.equal(tokens.length, 1)
+  t.mock.timers.tick(2000)
+  await flow.submit()
+  assert.deepEqual(ids, [ids[0], ids[0]])
+  assert.match(ids[0], /^[a-f0-9]{32}$/)
+  assert.deepEqual(tokens, ['token-1', 'token-2'])
+  assert.equal(current.commandId, 'original-command')
+})
 test('unavailable receipt recovery preserves the original error', async () => {
   const { consumeDoorToken } = await modules()
   const original = new Error('network')
@@ -187,7 +216,7 @@ test('execution success requires explicit physical or simulated confirmation', a
   assert.equal(normalizeCommandStatus(simulated), 'executed')
   assert.equal(normalizeCommandStatus({ ...simulated, simulation_confirmed: false }), 'unknown')
   assert.equal(normalizeCommandStatus({ ...simulated, hardware_confirmed: true }), 'unknown')
-  for (const status of ['pending', 'failed', 'expired', 'revoked', 'superseded'])
+  for (const status of ['pending', 'failed', 'unconfirmed', 'expired', 'revoked', 'superseded'])
     assert.equal(normalizeCommandStatus({ status }), status)
   assert.equal(normalizeCommandStatus({ status: 'unrecognized' }), 'unknown')
 })

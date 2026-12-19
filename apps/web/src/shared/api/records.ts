@@ -46,6 +46,14 @@ export interface Alarm {
   snapshot?: string | null
 }
 export interface Evidence {
+  verification_status:
+    | 'passed'
+    | 'failed'
+    | 'running'
+    | 'mismatch'
+    | 'unidentified'
+    | 'invalid'
+    | 'missing'
   observed_at: string
   protocol: { version: string; handshake: string; envelope: string; legacy_upload_enabled: boolean }
   controls: Array<{ name: string; detail: string }>

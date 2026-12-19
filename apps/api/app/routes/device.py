@@ -5,7 +5,7 @@ from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 
 from app.extensions import db
-from app.models import Device
+from app.models import Device, DeviceProvisioning
 from app.secure_payload import decrypt_secure_payload
 from app.permissions import current_user, permitted_devices, require_device
 
@@ -69,20 +69,27 @@ def heartbeat():
 @jwt_required()
 def get_device_status():
     device_id = request.args.get("device_id")
-    query = Device.query
+    query = db.session.query(Device, DeviceProvisioning.enabled).outerjoin(
+        DeviceProvisioning, DeviceProvisioning.device_id == Device.device_id
+    )
     user = current_user()
     if user.role != "admin":
         query = query.filter(Device.device_id.in_(permitted_devices(user)))
     if device_id:
         require_device(device_id)
-        query = query.filter_by(device_id=device_id)
+        query = query.filter(Device.device_id == device_id)
 
     devices = query.order_by(Device.last_update.desc()).all()
 
     if device_id and not devices:
         return jsonify({"msg": "Device not found"}), 404
 
-    data = [device.to_dict() for device in devices]
+    data = []
+    for device, enabled in devices:
+        item = device.to_dict()
+        item["enabled"] = bool(enabled)
+        item["is_online"] = item["is_online"] and item["enabled"]
+        data.append(item)
     if device_id:
         return jsonify(data[0]), 200
     return jsonify(data), 200

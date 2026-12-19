@@ -1,0 +1,42 @@
+name: Build signed Android distribution
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  android-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: android-release
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build with distribution identity
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SMARTLOCK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SMARTLOCK_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          COURSE_CA: ${{ vars.ANDROID_COURSE_CA_PEM }}
+          ENDPOINT: ${{ vars.ANDROID_ENDPOINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private_dir=$(mktemp -d)
+          trap 'rm -f "$private_dir/signing.p12" "$private_dir/ca.pem"; rmdir "$private_dir"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$private_dir/signing.p12"
+          unset KEYSTORE_B64
+          ca_args=()
+          if [[ -n "$COURSE_CA" ]]; then
+            printf '%s\n' "$COURSE_CA" > "$private_dir/ca.pem"
+            ca_args=(--ca-cert "$private_dir/ca.pem")
+          fi
+          python apps/android/build_sdk.py --release --jdk "$JAVA_HOME_17_X64" --sdk "$ANDROID_HOME" \
+            --keystore "$private_dir/signing.p12" --key-alias "$KEY_ALIAS" --endpoint "$ENDPOINT" "${ca_args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: smartlock-android-release
+          path: |
+            apps/android/app/build/outputs/apk/release/app-release.apk
+            apps/android/app/build/outputs/apk/release/build-evidence.json
+          if-no-files-found: error

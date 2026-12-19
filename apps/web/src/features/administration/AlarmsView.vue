@@ -10,6 +10,9 @@ import EmptyState from '../../shared/ui/EmptyState.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
 import PrivateSnapshot from '../camera/PrivateSnapshot.vue'
+import PaginationBar from '../../shared/ui/PaginationBar.vue'
+const page = ref(1)
+const pageSize = 20
 const filter = ref('pending'),
   detail = ref<Alarm | null>(null),
   busy = ref(false),
@@ -17,14 +20,37 @@ const filter = ref('pending'),
 const labels: Record<string, string> = { pending: '待处理', resolved: '已解决', ignored: '已忽略' }
 const emailLabels: Record<string, string> = {
   pending: '等待发送',
+  sending: '正在发送',
+  untracked: '无投递记录',
   sent: '已发送',
   failed: '发送失败',
   disabled: '未启用',
   queued: '已入队'
 }
-const resource = useResource<Alarm[]>(() => alarm.list(filter.value || undefined, 100), [])
+const resource = useResource(() => alarm.list(filter.value || undefined, pageSize, page.value), {
+  items: [] as Alarm[],
+  total: 0
+})
 const { data, loading, error } = resource
-watch(filter, resource.load, { immediate: true })
+watch(
+  filter,
+  () => {
+    page.value = 1
+  },
+  { flush: 'sync' }
+)
+watch(
+  [filter, page],
+  () => {
+    data.value = { items: [], total: 0 }
+    void resource.load()
+  },
+  { immediate: true }
+)
+watch(data, ({ total }) => {
+  const last = Math.max(1, Math.ceil(total / pageSize))
+  if (!loading.value && page.value > last) page.value = last
+})
 async function update(status: string) {
   if (busy.value || !detail.value) return
   busy.value = true
@@ -61,11 +87,10 @@ function openDetail(item: Alarm) {
             <option value="ignored">已忽略</option>
           </select>
         </div>
-        <p class="subtext">当前筛选最近最多 100 条 · 服务器时间</p>
       </div>
       <div v-if="loading" class="loading-line" />
       <div class="table-scroll">
-        <table v-if="data.length" class="responsive-table">
+        <table v-if="data.items.length" class="responsive-table">
           <thead>
             <tr>
               <th>时间</th>
@@ -76,7 +101,7 @@ function openDetail(item: Alarm) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in data" :key="item.id">
+            <tr v-for="item in data.items" :key="item.id">
               <td data-label="时间">{{ serverTime(item.time) }}</td>
               <td data-label="类型">{{ alarmLabel(item.type) }}</td>
               <td data-label="消息" style="max-width: 420px">{{ item.message }}</td>
@@ -113,6 +138,14 @@ function openDetail(item: Alarm) {
           icon="alarms"
         />
       </div>
+      <PaginationBar
+        v-if="data.total > pageSize"
+        :page="page"
+        :pages="Math.ceil(data.total / pageSize)"
+        :total="data.total"
+        :loading="loading"
+        @change="page = $event"
+      />
     </section>
   </div>
   <AppDialog v-if="detail" title="报警详情" @close="!busy && (detail = null)">

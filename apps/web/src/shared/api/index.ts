@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { parseDevice, parseDevices } from './contracts.ts'
 import { clearAccount } from '../lib/account.ts'
+import type { Alarm } from './records'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
 
@@ -30,6 +31,7 @@ api.interceptors.response.use(
     const url = error.config?.url || ''
     const isPublic = PUBLIC_401_PATHS.some((p) => url.includes(p))
     if (
+      url !== '/api/account/session' &&
       error.response?.status === 401 &&
       (!isPublic || error.response?.data?.code === 'LOGIN_REQUIRED')
     ) {
@@ -41,7 +43,7 @@ api.interceptors.response.use(
 )
 
 export const auth = {
-  session: () => api.get('/api/account/session'),
+  session: () => api.get('/api/account/session', { timeout: 5000 }),
   logout: () => api.post('/api/logout'),
   changePassword: (currentPassword: string, newPassword: string, code?: string) =>
     api.post('/api/account/password', {
@@ -109,20 +111,26 @@ export const mfa = {
     api.post('/api/mfa/admin/device/unlock', { target_username: targetUsername }),
   createGuest: (guestName: string, validHours = 24, maxUses = 1, deviceId: string | undefined) =>
     api.post('/api/mfa/guest/create', {
-      guest_name: guestName,
+      guest_name: guestName.trim() || undefined,
       valid_hours: validHours,
       max_uses: maxUses,
       device_id: deviceId
     }),
-  verifyGuest: (passCode: string) => api.post('/api/mfa/guest/verify', { pass_code: passCode }),
+  verifyGuest: (passCode: string, exchangeId: string) =>
+    api.post('/api/mfa/guest/verify', { pass_code: passCode, exchange_id: exchangeId }),
   listGuest: () => api.get('/api/mfa/guest/list'),
   revokeGuest: (passId: number) => api.post(`/api/mfa/guest/revoke/${passId}`)
 }
 
 export const alarm = {
-  list: (status: string | undefined = undefined, limit = 10) => {
-    const url = `/api/alarms?limit=${limit}${status ? `&status=${status}` : ''}`
-    return api.get(url)
+  list: async (status?: string, limit = 10, page = 1) => {
+    const { data, headers } = await api.get<Alarm[]>('/api/alarms', {
+      params: { status, limit, page }
+    })
+    const total = Number(headers['x-total-count'])
+    return {
+      data: { items: data, total: Number.isSafeInteger(total) && total >= 0 ? total : data.length }
+    }
   },
   update: (alarmId: number, status: string | undefined) =>
     api.patch(`/api/alarms/${alarmId}`, { status })

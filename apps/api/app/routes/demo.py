@@ -93,6 +93,8 @@ def observation(device_id):
             "authorized",
             "denied",
             "enrolling",
+            "diagnostic",
+            "awaiting_departure",
             "unavailable",
             "offline",
         )

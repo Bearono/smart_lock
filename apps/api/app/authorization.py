@@ -5,11 +5,16 @@ login, authentication challenge, guest pass, token or queued door command.
 """
 
 from sqlalchemy import func
+from app.extensions import db
 
 from app.models import (
     AuthSession,
+    DeviceGrant,
     DoorCommand,
     FaceEnrollment,
+    FaceEnrollmentRequest,
+    MFACredential,
+    AccessLog,
     GuestPass,
     LoginChallenge,
     UnlockToken,
@@ -53,6 +58,28 @@ def revoke_access(user_id: int, device_id: str | None = None) -> None:
             {User.auth_version: func.coalesce(User.auth_version, 0) + 1},
             synchronize_session="fetch",
         )
+
+
+def reject_access(user, actor):
+    """Remove the resident's primary grants as well as outstanding capabilities."""
+    revoke_access(user.id)
+    grants = DeviceGrant.query.filter_by(user_id=user.id)
+    for grant in grants:
+        db.session.add(
+            AccessLog(
+                username=actor,
+                device_id=grant.device_id,
+                action=f"REVOKE:{user.username}:{grant.device_id}",
+            )
+        )
+    grants.delete(synchronize_session="fetch")
+    MFACredential.query.filter_by(user_id=user.id, credential_type="device").update(
+        {"is_active": False}, synchronize_session="fetch"
+    )
+    FaceEnrollmentRequest.query.filter_by(user_id=user.id).delete(synchronize_session="fetch")
+    FaceEnrollment.query.filter_by(user_id=user.id, status="requested").update(
+        {"status": "failed", "attempt": None, "candidate": None}, synchronize_session="fetch"
+    )
 
 
 def revoke_guest(guest_pass: GuestPass) -> None:

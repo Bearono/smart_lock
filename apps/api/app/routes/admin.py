@@ -7,9 +7,10 @@ from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
 from app.extensions import db
-from app.models import AccessLog, Device, DeviceGrant, User
+from app.models import AccessLog, Device, DeviceGrant, MFACredential, User
 from app.validation import text_field
-from app.authorization import revoke_access
+from app.authorization import reject_access
+from app.authenticators import lock_account
 from app.access_management import set_device_grant
 
 
@@ -57,7 +58,13 @@ def user_devices(user_id):
     if db.session.get(User, user_id) is None:
         return jsonify(msg="User not found"), 404
     grants = DeviceGrant.query.filter_by(user_id=user_id).order_by(DeviceGrant.device_id).all()
-    return jsonify(device_ids=[grant.device_id for grant in grants]), 200
+    locked = (
+        db.session.query(MFACredential.id)
+        .filter_by(user_id=user_id, credential_type="device", is_locked=True)
+        .first()
+        is not None
+    )
+    return jsonify(device_ids=[grant.device_id for grant in grants], has_locked_binding=locked), 200
 
 
 @admin_bp.route("/users/<int:user_id>/devices/<device_id>", methods=["PUT"])
@@ -100,6 +107,7 @@ def list_pending_users():
 @admin_bp.route("/users/<int:user_id>/approve", methods=["POST"])
 @admin_required
 def approve_user(user_id):
+    lock_account(user_id)
     target = db.session.get(User, user_id)
     if not target:
         return jsonify({"msg": "User not found"}), 404
@@ -119,6 +127,7 @@ def approve_user(user_id):
 @admin_bp.route("/users/<int:user_id>/reject", methods=["POST"])
 @admin_required
 def reject_user(user_id):
+    lock_account(user_id)
     target = db.session.get(User, user_id)
     if not target:
         return jsonify({"msg": "User not found"}), 404
@@ -126,7 +135,7 @@ def reject_user(user_id):
         return jsonify({"msg": "Cannot reject an admin"}), 400
 
     target.status = "rejected"
-    revoke_access(target.id)
+    reject_access(target, get_jwt_identity())
     target.approved_at = None
     target.approved_by = get_jwt_identity()
     db.session.add(

@@ -23,8 +23,18 @@ def register_http_hooks(app):
     def validate_json_object():
         from flask import request, jsonify
 
-        if request.is_json and not isinstance(request.get_json(silent=True), dict):
-            return jsonify(msg="JSON request body must be an object"), 400
+        if not request.is_json:
+            return
+        try:
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify(msg="JSON request body must be an object"), 400
+            # Reject unpaired UTF-16 surrogates before an ORM binding or
+            # password hash attempts to encode the decoded fields as UTF-8.
+            if b"\\u" in request.get_data():
+                app.json.dumps(data, ensure_ascii=False).encode("utf-8")
+        except (UnicodeError, RecursionError):
+            return jsonify(msg="Invalid JSON encoding or nesting"), 400
 
     @app.after_request
     def add_cors_headers(response):
@@ -38,6 +48,7 @@ def register_http_hooks(app):
                 "Content-Type, Authorization, X-CSRF-TOKEN, X-SmartLock-Session"
             )
             response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Access-Control-Expose-Headers"] = "X-Total-Count, Retry-After"
             response.headers["Access-Control-Allow-Methods"] = (
                 "GET, POST, PUT, PATCH, DELETE, OPTIONS"
             )

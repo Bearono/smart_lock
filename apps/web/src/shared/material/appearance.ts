@@ -26,7 +26,9 @@ export function installAppearance() {
         '--material-opacity',
         String(minimum + (tint / 100) * (1 - minimum))
       )
-      document.documentElement.dataset.material = tint === 100 ? 'opaque' : 'glass'
+      const material = tint === 100 ? 'opaque' : 'glass'
+      if (document.documentElement.dataset.material !== material)
+        document.documentElement.dataset.material = material
       try {
         localStorage.setItem(storageKey, String(tint))
       } catch {

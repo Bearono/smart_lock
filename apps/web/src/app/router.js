@@ -85,7 +85,12 @@ const router = createRouter({
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
+  if (to.name === 'UserLogin') {
+    if (from.name === 'UserLogin') return
+    if (await ensureAccount()) return { path: workspacePath(account.role), replace: true }
+    return
+  }
   if (!to.meta.role && !to.meta.legacy) return
   if (!(await ensureAccount())) return { name: 'UserLogin' }
   const home = workspacePath(account.role)

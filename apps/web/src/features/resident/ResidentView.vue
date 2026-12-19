@@ -2,7 +2,7 @@
 import { onMounted } from 'vue'
 import { portal, type Entry, type Overview } from '../../shared/api/portal'
 import { useResource } from '../../shared/lib/useResource'
-import { entryLabel, enrollmentLabel } from '../../shared/lib/passage'
+import { entryLabel, enrollmentSummary } from '../../shared/lib/passage'
 import { serverTime } from '../../shared/lib/presentation'
 import PageHeading from '../../shared/ui/PageHeading.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
@@ -49,11 +49,11 @@ onMounted(refresh)
         <div class="row-content">
           <h3>{{ door.display_name || door.device_id }}</h3>
           <p class="subtext">
-            {{ door.enrolled ? '人脸已登记' : enrollmentLabel(door.enrollment_status) }}
+            {{ enrollmentSummary(door) }}
           </p>
         </div>
         <StatusBadge :tone="door.granted ? 'success' : 'neutral'">
-          {{ door.granted ? '已授权' : '未授权' }}
+          {{ door.enabled === false ? '设备未启用' : door.granted ? '已授权' : '未授权' }}
         </StatusBadge>
       </article>
       <EmptyState

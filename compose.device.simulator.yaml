@@ -1,0 +1,17 @@
+# Opt in only when the USB device should drive the ARM simulator.
+services:
+  device:
+    environment:
+      SMART_LOCK_ACTUATOR: remote-simulator
+      SMART_LOCK_ALLOW_SIMULATED_ACTUATOR: 'true'
+      SMART_LOCK_SIMULATOR_URL: ${SMART_LOCK_SIMULATOR_URL:?Set a container-reachable HTTPS simulator origin}
+      SMART_LOCK_SIMULATOR_SECRET_FILE: /run/secrets/simulator_key
+    secrets: [simulator_key]
+    networks: [default, simulator]
+secrets:
+  simulator_key:
+    file: ${SMART_LOCK_SIMULATOR_SECRET_FILE:?Set the host path to the simulator signing key}
+networks:
+  simulator:
+    external: true
+    name: ${SMART_LOCK_SIMULATOR_NETWORK:-smart-lock-arm-simulator_default}

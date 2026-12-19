@@ -101,7 +101,6 @@ function opticalLayer(element: HTMLElement, finish: GlassFinish) {
   })
   observer.observe(element)
   const preferenceChanged = () => {
-    lastSize = ''
     if (!frame) frame = requestAnimationFrame(update)
   }
   opaque.addEventListener('change', preferenceChanged)

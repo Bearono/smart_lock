@@ -9,6 +9,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import ANY
 from unittest.mock import Mock
 
 from smartlock_protocol.command_auth import sign
@@ -296,12 +297,127 @@ class LockSimulatorTests(unittest.TestCase):
         transport.sync_lock.return_value = {"command": None}
         CommandExecutor(transport, UnavailableActuator(), journal).run_once()
         transport.acknowledge_command.assert_called_with(
-            "a" * 32, "executed", "UNLOCKED", failure_reason=None, execution_mode="SIMULATED"
+            "a" * 32,
+            "executed",
+            "UNLOCKED",
+            failure_reason=None,
+            execution_mode="SIMULATED",
+            executed_at=ANY,
         )
         with self.assertRaises(ValueError):
             actuator.set_state("LOCKED")
         with self.assertRaises(ValueError):
             RemoteSimulatedActuator("http://lock.test", key, ca)
+
+    def test_lost_simulator_response_recovers_original_receipt_after_relock_and_restart(self):
+        sys.path.insert(0, str(ROOT / "apps/device"))
+        from command_executor import CommandExecutor
+        from remote_actuator import RemoteSimulatedActuator
+        from unittest.mock import patch
+
+        clock = [time.time()]
+        store = service.StateStore(self.path, lambda: clock[0])
+        app = service.create_app(self.secret, self.path, clock=lambda: clock[0])
+        with app.test_client() as client:
+            available = [False]
+            paths = []
+
+            class HTTPFixture:
+                def post(self, url, *, data, headers, **kwargs):
+                    path = url.removeprefix("https://lock.test")
+                    paths.append(path)
+                    if path == "/receipt" and not available[0]:
+                        raise TimeoutError()
+                    response = client.post(path, data=data, headers=headers)
+                    if path == "/commands":
+                        raise TimeoutError("lost after execution")
+                    return SimpleNamespace(
+                        status_code=response.status_code,
+                        content=response.data,
+                        json=response.get_json,
+                    )
+
+            key, ca = (Path(self.directory.name) / name for name in ("key", "ca"))
+            key.write_text(self.secret)
+            ca.write_text("fixture CA")
+            actuator = RemoteSimulatedActuator("https://lock.test", key, ca, HTTPFixture())
+            transport = Mock()
+            command = dict(id="a" * 32, target_status="UNLOCKED", expires_at=clock[0] + 30)
+            transport.sync_lock.return_value = {"command": command}
+            journal = Path(self.directory.name) / "journal"
+            with patch(
+                "remote_actuator.sign",
+                side_effect=lambda secret, path, payload: sign(secret, path, payload, now=clock[0]),
+            ):
+                CommandExecutor(transport, actuator, journal, lambda: clock[0]).run_once()
+                transport.acknowledge_command.assert_not_called()
+                self.assertEqual(store.read()["reported_status"], "UNLOCKED")
+                executed_at = clock[0]
+                clock[0] += 5.1
+                self.assertEqual(store.read()["reported_status"], "LOCKED")
+                clock[0] += 2 * 86400
+                store.execute(dict(id="b" * 32, target_status="LOCKED", expires_at=clock[0] + 30))
+                self.assertIsNotNone(store.receipt(command["id"]))
+                available[0] = True
+                transport.sync_lock.return_value = {"command": None}
+                CommandExecutor(transport, actuator, journal, lambda: clock[0]).run_once()
+            self.assertEqual(paths.count("/commands"), 1)
+            self.assertEqual(paths.count("/receipt/confirm"), 1)
+            self.assertEqual(store.read()["command_count"], 2)
+            transport.acknowledge_command.assert_called_once_with(
+                command["id"],
+                "executed",
+                "UNLOCKED",
+                failure_reason=None,
+                execution_mode="SIMULATED",
+                executed_at=executed_at,
+            )
+
+    def test_unknown_legacy_receipt_or_missing_history_is_never_a_definite_failure(self):
+        sys.path.insert(0, str(ROOT / "apps/device"))
+        from command_executor import CommandExecutor
+
+        class LegacyActuator:
+            execution_mode = "SIMULATED"
+
+            def lookup_receipt(self, command):
+                return (
+                    None
+                    if command["id"].startswith("b")
+                    else dict(
+                        id=command["id"],
+                        target_status="UNLOCKED",
+                        reported_status="UNLOCKED",
+                        execution_mode="SIMULATED",
+                        status="executed",
+                        executed_at=None,
+                    )
+                )
+
+            def execute_command(self, command):
+                raise AssertionError("Recovery must never actuate")
+
+        transport = Mock()
+        transport.sync_lock.return_value = {"command": None}
+        journal = Path(self.directory.name) / "old-journal"
+        worker = CommandExecutor(transport, LegacyActuator(), journal, clock=lambda: 50000)
+        with worker._connect() as db:
+            for letter in "ab":
+                db.execute(
+                    "INSERT INTO executions(id,target,expires,status,execution_mode) VALUES(?, 'UNLOCKED', 1000, 'executing', 'SIMULATED')",
+                    (letter * 32,),
+                )
+        worker.run_once()
+        worker.run_once()
+        replies = transport.acknowledge_command.call_args_list
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(
+            [args.args[1:] for args in replies],
+            [("unconfirmed", "UNLOCKED"), ("unconfirmed", "UNKNOWN")],
+        )
+        self.assertTrue(
+            all(args.kwargs["failure_reason"] == "COMMAND_INTERRUPTED" for args in replies)
+        )
 
     def test_command_expiring_while_waiting_for_state_lock_is_not_executed(self):
         store = service.StateStore(self.path)

@@ -13,6 +13,14 @@ MARKER = "# Managed by smart-lock native CSI deployment"
 
 def check_runtime():
     """Validate the application dependency closure, excluding unrelated APT tools."""
+    venv = ROOT / ".venv-pi"
+    if Path(sys.prefix).resolve() != venv.resolve():
+        python = venv / "bin/python"
+        if not python.is_file():
+            raise RuntimeError("Run pi_native.py prepare before checking the native runtime")
+        subprocess.run([str(python), str(Path(__file__).resolve()), "check-runtime"], check=True)
+        return
+
     from importlib.metadata import distribution
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
@@ -44,10 +52,19 @@ def check_runtime():
     print(f"Application dependency closure verified: {len(visited)} distributions")
 
 
+def service_certificate(root):
+    directory = Path(root) / "deploy/tls"
+    # Preserve the identity of an installed CSI service, including on upgrade.
+    legacy = any((directory / name).exists() for name in ("pi-native.crt", "pi-native.key"))
+    prefix = "pi-native" if legacy else "device"
+    return directory / (prefix + ".crt"), directory / (prefix + ".key")
+
+
 def render_unit(root):
     root = Path(root).resolve()
     if not re.fullmatch(r"[A-Za-z0-9_/.-]+", str(root)):
         raise ValueError("Use an absolute installation path without whitespace or unit specifiers")
+    cert, key = service_certificate(root)
     return f"""{MARKER}
 [Unit]
 Description=Smart lock CSI device service
@@ -58,7 +75,7 @@ Type=simple
 WorkingDirectory={root}/apps/device
 EnvironmentFile={root}/deploy/.env
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-ExecStart={root}/.venv-pi/bin/gunicorn --config {root}/apps/device/gunicorn.conf.py --bind 127.0.0.1:5443 --certfile {root}/deploy/tls/pi-native.crt --keyfile {root}/deploy/tls/pi-native.key --workers 1 --threads 2 --timeout 60 --access-logfile - --error-logfile - app:app
+ExecStart={root}/.venv-pi/bin/gunicorn --config {root}/apps/device/gunicorn.conf.py --bind 127.0.0.1:5443 --certfile {cert} --keyfile {key} --workers 1 --threads 2 --timeout 60 --access-logfile - --error-logfile - app:app
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20
@@ -137,11 +154,7 @@ def install_service():
     envfile = ROOT / "deploy/.env"
     if not envfile.is_file() or envfile.stat().st_mode & 0o077:
         raise ValueError("Provide deploy/.env with mode 0600 before installing the service")
-    for path in [
-        ROOT / ".venv-pi/bin/gunicorn",
-        ROOT / "deploy/tls/pi-native.crt",
-        ROOT / "deploy/tls/pi-native.key",
-    ]:
+    for path in [ROOT / ".venv-pi/bin/gunicorn", *service_certificate(ROOT)]:
         if not path.is_file():
             raise ValueError(f"Missing native runtime or TLS file: {path.name}")
     destination = Path.home() / ".config/systemd/user/smart-lock-device.service"
@@ -150,10 +163,10 @@ def install_service():
         raise ValueError("Existing unit is not managed by this project; refusing to overwrite it")
     destination.write_text(render_unit(ROOT))
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(
-        ["systemctl", "--user", "enable", "--now", "smart-lock-device.service"], check=True
-    )
-    print("User service enabled. Enable user lingering for boot without an interactive login.")
+    subprocess.run(["systemctl", "--user", "enable", "smart-lock-device.service"], check=True)
+    subprocess.run(["systemctl", "--user", "restart", "smart-lock-device.service"], check=True)
+    subprocess.run(["systemctl", "--user", "is-active", "smart-lock-device.service"], check=True)
+    print("User service restarted. Verify /health/ready before admitting residents.")
 
 
 if __name__ == "__main__":

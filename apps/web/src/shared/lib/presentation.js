@@ -1,5 +1,9 @@
 const actions = {
+  FACE_ENTRY: '刷脸通行已授权',
   DEVICE_RENAMED: '设备名称已更新',
+  DEVICE_PROVISIONED: '设备已登记',
+  DEVICE_SECRET_ROTATED: '设备口令已轮换',
+  DEVICE_DISABLED: '设备已停用',
   REMOTE_LOCK: '上锁命令已提交',
   BLOCKED_LOCKED_DEVICE_ATTEMPT: '认证已锁定，本次开门被拦截',
   TOKEN_UNLOCK: '开门命令已提交',
@@ -14,7 +18,7 @@ const actions = {
 }
 export function actionLabel(value) {
   if (typeof value === 'string' && value.startsWith('ADMIN_UNLOCK_DEVICE_FOR_'))
-    return '管理员已解除设备认证锁定'
+    return '已解除设备认证锁定 · ' + value.slice('ADMIN_UNLOCK_DEVICE_FOR_'.length)
   if (typeof value !== 'string') return '未提供'
   for (const [prefix, label] of [
     ['ADMIN_APPROVE_USER_', '批准住户'],
@@ -28,6 +32,8 @@ export function actionLabel(value) {
   const changes = {
     PASSWORD_CHANGE: '修改账户密码',
     ACCOUNT_RECOVERY: '恢复账户',
+    ENROLLMENT_CANCELLED: '撤回人脸登记申请',
+    ENROLLMENT_DECLINED: '退回人脸登记申请',
     ENROLLMENT_IMPORTED: '关联既有人脸模板',
     ENROLLMENT_COMPLETED: '完成人脸登记'
   }
@@ -35,7 +41,19 @@ export function actionLabel(value) {
   return actions[value] || value || '未提供'
 }
 export function alarmLabel(value) {
-  return { AUTH_LOCKOUT: '身份验证锁定' }[value] || value || '未提供'
+  return (
+    { AUTH_LOCKOUT: '身份验证锁定', ENTRY_DENIALS: '连续通行验证失败' }[value] || value || '未提供'
+  )
+}
+export function historicalReceipt(data) {
+  if (!['revoked', 'superseded', 'expired'].includes(data?.status)) return ''
+  return (
+    {
+      executed: '设备已回报本次命令曾执行成功',
+      failed: '设备已回报本次命令执行失败',
+      unconfirmed: '设备未能确认历史执行结果'
+    }[data.receipt_status] || ''
+  )
 }
 export function serverTime(value) {
   if (!value) return '尚未上报'
@@ -43,9 +61,13 @@ export function serverTime(value) {
     const date = new Date(value)
     if (!Number.isNaN(date.getTime()))
       return new Intl.DateTimeFormat('zh-CN', {
-        dateStyle: 'medium',
-        timeStyle: 'medium',
-        timeZoneName: undefined
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        timeZoneName: 'shortOffset'
       }).format(date)
   }
   return (
@@ -85,6 +107,24 @@ export function errorMessage(error, fallback = '暂时无法完成，请稍后�
     'Device disabled': '该设备已停用，请选择其他设备。',
     'Device authorization revoked or locked': '设备认证权限已撤销或受限',
     'Invalid pass code': '访客凭证无效',
+    'Pass code expired': '访客凭证已过期',
+    'Pass code usage limit reached': '访客凭证的验证额度已用尽',
+    'Guest authorization revoked or expired': '访客授权已撤销或过期',
+    'Guest authorization revoked': '访客授权已撤销',
+    'Enrollment request changed': '登记申请已更新，请核对最新状态',
+    'Enrollment is no longer active': '这次登记已结束，请核对最新状态',
+    'Enrollment already in progress': '该住户正在登记，请等待本次采集完成',
+    'Registration in progress': '正在办理登记，请等待本次登记完成',
+    'Confirm pending activation first': '请先确认上次人脸登记的激活结果',
+    'Approved resident and enabled door required': '请核对住户审批状态和设备启用状态',
+    'This resident already has a template assigned to this door': '该住户在此门已有其他名称的模板',
+    'Camera enrollment was not confirmed; check the camera and retry':
+      '登记结果尚未确认，请核对相机和当前登记状态',
+    'Template is already assigned to another resident': '该模板已关联其他住户',
+    'User exists': '该用户名已注册',
+    'Invalid username or template name':
+      '名称限 1 至 80 个字符、最多 242 字节，请去掉首尾空白、末尾句点及文件名禁用字符',
+    'Current password is incorrect': '当前密码不正确',
     'Invalid credentials': '账户或密码不正确',
     'Device camera service is unavailable': '摄像头服务尚未配置或已停用',
     'Too many capture requests': '拍摄过于频繁，请稍后再试',

@@ -4,6 +4,17 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { chromium } = require('playwright')
 const base = process.env.FRONTEND_URL || 'http://127.0.0.1:5173'
+function waitForPress(page, selector, upperBound) {
+  return page.waitForFunction(
+    ({ selector, upperBound }) => {
+      const scale = parseFloat(
+        document.querySelector(selector)?.style.getPropertyValue('--press-scale')
+      )
+      return scale > 0.8 && scale < upperBound
+    },
+    { selector, upperBound }
+  )
+}
 async function run() {
   const browser = await chromium.launch({
     headless: true,
@@ -15,6 +26,12 @@ async function run() {
     page.on('pageerror', (error) => errors.push(error.message))
     await page.addInitScript(() => {
       window.__materialFrames = 0
+      window.__textures = 0
+      const encode = HTMLCanvasElement.prototype.toDataURL
+      HTMLCanvasElement.prototype.toDataURL = function (...args) {
+        window.__textures++
+        return encode.apply(this, args)
+      }
       window.__nativeFrame = window.requestAnimationFrame.bind(window)
       window.requestAnimationFrame = (callback) => {
         window.__materialFrames++
@@ -39,6 +56,15 @@ async function run() {
       }))
     assert.match(optical.filter, /url\(/)
     assert.ok(optical.image.startsWith('data:image/png;'))
+    const beforeTint = await page.evaluate(() => window.__textures)
+    await page.evaluate(async () => {
+      for (const tint of ['38', '42', '52', '64']) {
+        localStorage.setItem('smartlock.material-tint', tint)
+        dispatchEvent(new StorageEvent('storage', { key: 'smartlock.material-tint' }))
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      }
+    })
+    assert.equal(await page.evaluate(() => window.__textures), beforeTint)
     const loginLenses = await page.locator('filter[id^="smartlock-lens-"]').count()
     const refraction = () =>
       button.evaluate((element) => {
@@ -51,14 +77,7 @@ async function run() {
     const box = await button.boundingBox()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
-    await page.waitForFunction(
-      () =>
-        Number(
-          document
-            .querySelector('button[type="submit"], .form-section .button')
-            ?.style.getPropertyValue('--press-scale')
-        ) < 0.98
-    )
+    await waitForPress(page, '.form-section .button', 0.98)
     assert.ok(
       (await refraction()) > restingRefraction,
       'press changes the live background refraction'
@@ -125,6 +144,18 @@ async function run() {
     await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' })
     await page.emulateMedia({ contrast: 'more' })
     assert.equal(
+      await page.evaluate(() => {
+        const dialog = document.createElement('dialog')
+        dialog.className = 'app-dialog'
+        document.body.append(dialog)
+        dialog.showModal()
+        const filter = getComputedStyle(dialog, '::backdrop').backdropFilter
+        dialog.remove()
+        return filter
+      }),
+      'none'
+    )
+    assert.equal(
       await page
         .locator('[data-glass]')
         .first()
@@ -147,23 +178,13 @@ async function run() {
     const edge = await register.boundingBox()
     await page.mouse.move(edge.x + 2, edge.y + edge.height / 2)
     await page.mouse.down()
-    await page.waitForFunction(
-      () =>
-        Number(
-          document.querySelector('.auth-links button')?.style.getPropertyValue('--press-scale')
-        ) < 0.97
-    )
+    await waitForPress(page, '.auth-links button', 0.97)
     await page.mouse.up()
     await page.getByRole('heading', { name: '创建账户', exact: true }).waitFor()
     await page.goto(base)
     await button.focus()
     await page.keyboard.down('Enter')
-    await page.waitForFunction(
-      () =>
-        Number(
-          document.querySelector('.form-section .button')?.style.getPropertyValue('--press-scale')
-        ) < 0.99
-    )
+    await waitForPress(page, '.form-section .button', 0.99)
     await page.keyboard.up('Enter')
     await page.waitForFunction(
       () =>

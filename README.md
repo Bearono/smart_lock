@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml)
 
-基于树莓派的门禁系统。住户在门前刷脸，设备完成身份与活体检查，后端核对该门的通行资格。独立 ARM64 服务执行模拟开锁并在约五秒后上锁。网页和 Android App 提供住户服务与管理后台。
+住户走到门前，树莓派自动识别人脸并检查活体。后台核对住户的人脸登记和该门的通行权限，通过后由独立的 ARM64 模拟门锁开锁，约五秒后复锁。整个通行过程无需打开网页或手机 App。
 
-**[下载 Android APK](https://github.com/Bearono/smart_lock/releases/download/v1.1.0/SmartLock-1.1.0.apk)** · [版本说明与校验文件](https://github.com/Bearono/smart_lock/releases/tag/v1.1.0) · [部署指南](deploy/README.md) · [文档目录](docs/README.md)
+**[下载 Android 1.1.0 APK](https://github.com/Bearono/smart_lock/releases/download/v1.1.0/SmartLock-1.1.0.apk)** · [1.1.0 发布说明与校验文件](https://github.com/Bearono/smart_lock/releases/tag/v1.1.0) · [部署指南](deploy/README.md) · [文档目录](docs/README.md)
 
 ## 功能
 
-- **门口通行**。摄像头持续采集，设备为每次入镜发起认证。通行结果依据对应命令的执行回执。
+- **门口通行**。同一次入镜只发起一次认证。住户离开画面后，设备重新待命。
 - **住户端**。住户凭密码登录，查看自己的通行资格与记录，申请登记或更新人脸。
 - **管理后台**。管理员凭密码和动态验证码登录，审批住户、办理人脸登记、授予或撤销通行权并管理访客凭证。
 - **演示面板**。管理员在同一屏查看最新门前画面、通行事件和锁舌反馈。预览帧只在内存中流转。
@@ -22,11 +22,14 @@ python manage.py web-build
 python manage.py rehearse
 ```
 
-浏览器打开终端给出的本机地址。用临时管理员账号登录，在彩排终端输入 `code` 取得该账号的验证码。进入「住户与权限」，给 `demo_resident` 授予「演练正门」权限，然后从「设备」打开「门口实况」。在终端输入 `enter` 模拟入镜，观察解锁与五秒复位。输入 `leave`，撤销授权后再次 `enter`，可核对拒绝记录。输入 `quit` 结束，临时数据随进程正常退出清理。
+1. 打开终端给出的本机地址，用终端显示的临时管理员账号登录。在彩排终端输入 `code`，将验证码填入浏览器。
+2. 在「住户与权限」给 `demo_resident` 授予「演练正门」权限，再从「设备」打开「门口实况」。
+3. 在终端输入 `enter` 模拟住户入镜。页面会显示本次通行结果，锁舌解锁并在约五秒后复位。
+4. 输入 `leave`，等设备重新待命。撤销该住户的门权限，再输入 `enter`，核对拒绝记录和锁舌状态。输入 `quit` 结束并清理临时数据。
 
 ## 安装客户端
 
-APK 支持 Android 8.0 及以上。当前发布包为调试签名的本地联调版，默认服务地址为 `https://localhost:8443`，包含项目 CA 公钥证书。安装和证书说明见 [Android 指南](apps/android/README.md)。
+APK 支持 Android 8.0 及以上。上方下载的是 1.1.0 联调包，默认连接 `https://localhost:8443`，并附带该部署的 CA 公钥证书。当前源码的分发版本为 1.2.0。安装、从源码构建和更换部署证书见 [Android 指南](apps/android/README.md)。
 
 **APK 需要连接已部署的后台服务。** 参考部署采用以下分工：
 
@@ -44,7 +47,7 @@ USB 模式需要保持手机连接，并在电脑执行 `adb reverse tcp:8443 tc
 
 ```sh
 python deploy/init_secrets.py
-python deploy/init_local_tls.py
+python deploy/init_local_tls.py --host lock-sim
 python deploy/simulated_lock.py init
 python manage.py stack up --build
 docker compose exec backend flask --app run create-admin --username operator

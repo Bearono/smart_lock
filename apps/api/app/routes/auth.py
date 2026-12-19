@@ -85,15 +85,7 @@ def register():
     data = request.get_json() or {}
     username, password = data.get("username"), data.get("password")
     validate_username(username)
-    if (
-        not isinstance(username, str)
-        or not username.strip()
-        or len(username) > 80
-        or not isinstance(password, str)
-        or len(password) < 12
-        or len(password.encode()) > 72
-    ):
-        return jsonify(msg="Valid username and password are required"), 400
+    validate_password(password)
     user = User(
         username=username, password_hash=hash_password(password), role="user", status="pending"
     )
@@ -124,7 +116,6 @@ def prelogin():
     if user.status != "approved":
         return jsonify(msg="Account requires admin approval", status=user.status), 403
     if user.role == "user":
-        db.session.commit()
         return login_response(user, "password")
     if user.role != "admin":
         return jsonify(msg="Unknown account role"), 403
@@ -150,7 +141,6 @@ def prelogin():
             expires_at=datetime.now() + timedelta(minutes=5),
         )
     )
-    db.session.commit()
     result = dict(
         pre_token=pre_token,
         totp_bound=not binding,
@@ -165,6 +155,8 @@ def prelogin():
                 name=user.username, issuer_name="SmartLock"
             ),
         )
+    db.session.commit()
+    if binding:
         output = BytesIO()
         qrcode.make(result["qr_uri"]).save(output, format="PNG")
         result["qr_image"] = "data:image/png;base64," + base64.b64encode(output.getvalue()).decode(
@@ -180,6 +172,7 @@ def _complete_login(binding):
         not isinstance(pre_token, str)
         or not isinstance(code, str)
         or len(code) != 6
+        or not code.isascii()
         or not code.isdigit()
     ):
         return jsonify(msg="pre_token and a 6-digit code are required"), 400
@@ -227,16 +220,17 @@ def _complete_login(binding):
                 msg="Enrollment expired or authenticator already bound; restart login",
                 restart_login=True,
             ), 409
-    db.session.commit()
     return login_response(user, "password_totp")
 
 
 def login_response(user, assurance):
+    # Bind the token to the verified account version before commit expires ORM state.
     token = create_access_token(
         identity=user.username,
         additional_claims={"assurance": assurance, "auth_version": user.auth_version},
     )
     result = dict(username=user.username, role=user.role, authenticated=True)
+    db.session.commit()
     if request.headers.get("X-SmartLock-Session") == "browser":
         response = jsonify(result)
         set_access_cookies(response, token)

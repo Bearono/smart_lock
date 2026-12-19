@@ -1,8 +1,16 @@
 """Course release must include new clients without leaking SDKs or local keys."""
 
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sqlite3
+from contextlib import closing
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
@@ -13,6 +21,132 @@ SPEC.loader.exec_module(PACKAGE)
 
 
 class CoursePackagingTests(unittest.TestCase):
+    def test_rejected_pad_export_never_publishes_a_model_or_blocks_retry(self):
+        spec = importlib.util.spec_from_file_location("course_pad", ROOT / "deploy/export_pad.py")
+        pad = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pad)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "models"
+
+            def invalid(cache, staging):
+                (staging / "minifasnet-v2.onnx").write_bytes(b"partial")
+                raise ValueError("parity failed")
+
+            def valid(cache, staging):
+                for name in ("minifasnet-v2.onnx", "MINIFASNET-LICENSE", "pad-export.json"):
+                    (staging / name).write_bytes(b"fixture")
+                return {"parity_passed": True}
+
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    ["export_pad", "--cache", str(root / "cache"), "--output", str(output)],
+                ),
+                patch.object(pad, "ASSETS", {}),
+            ):
+                with (
+                    patch.object(pad, "export", side_effect=invalid),
+                    self.assertRaisesRegex(ValueError, "parity"),
+                ):
+                    pad.main()
+                self.assertEqual(list(output.iterdir()), [])
+                with patch.object(pad, "export", side_effect=valid):
+                    pad.main()
+                self.assertEqual((output / "minifasnet-v2.onnx").read_bytes(), b"fixture")
+
+    def test_backup_is_retryable_and_only_keeps_referenced_legacy_photos(self):
+        spec = importlib.util.spec_from_file_location("course_backup", ROOT / "deploy/backup.py")
+        backup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backup)
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "data"
+            folder = source / "captures"
+            folder.mkdir(parents=True)
+            archive = Path(tmp) / "snapshot.zip"
+            old, migrated, orphan = [c * 32 + ".jpg" for c in "abc"]
+            with closing(sqlite3.connect(source / "smart_lock.db")) as con, con:
+                con.execute("CREATE TABLE media_assets(filename TEXT, encrypted_content BLOB)")
+                con.executemany(
+                    "INSERT INTO media_assets VALUES (?,?)", [(old, None), (migrated, b"stored")]
+                )
+            for name in (migrated, orphan):
+                (folder / name).write_bytes(b"fixture")
+            with self.assertRaisesRegex(ValueError, "missing"):
+                backup.backup(source, archive, folder)
+            self.assertFalse(archive.exists())
+            (folder / old).write_bytes(b"legacy")
+            backup.backup(source, archive, folder)
+            restored = Path(tmp) / "restore"
+            backup.restore(archive, restored)
+            self.assertEqual({p.name for p in (restored / "captures").iterdir()}, {old})
+            with self.assertRaises(FileExistsError):
+                backup.backup(source, archive, folder)
+
+    def test_evidence_lifecycle_and_authenticated_artifact_list(self):
+        with patch.dict(sys.modules, {"package_release": PACKAGE}):
+            spec = importlib.util.spec_from_file_location(
+                "course_verify", ROOT / "deploy/verify.py"
+            )
+            verify = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(verify)
+        checks = [(name, [name], ROOT) for name in PACKAGE.CHECK_NAMES]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "verification"
+            source = root / "demo.py"
+            source.write_text("print(1)\n")
+
+            def execute(command, **kwargs):
+                if command[0] == "git":
+                    return subprocess.CompletedProcess(command, 0, "a" * 40, "")
+                return subprocess.CompletedProcess(command, 0, b"ok", b"")
+
+            with (
+                patch.object(PACKAGE, "ROOT", root),
+                patch.object(verify.platform, "system", return_value="Test"),
+                patch.object(PACKAGE, "collect_files", return_value=[source]),
+                patch.object(verify, "commands", return_value=checks),
+                patch.object(verify.subprocess, "run", side_effect=execute) as runner,
+            ):
+                self.assertEqual(verify.verify(evidence), 0)
+                (evidence / "extra.json").write_text('{"private":true}')
+                (evidence / "tls-stack.log").write_text("unrelated")
+                archive = root / "release.zip"
+                PACKAGE.package(archive, evidence)
+                with zipfile.ZipFile(archive) as bundle:
+                    self.assertIn("verification/public/security-report.json", bundle.namelist())
+                    self.assertNotIn("verification/extra.json", bundle.namelist())
+                    self.assertNotIn("verification/tls-stack.log", bundle.namelist())
+                    self.assertFalse(any(name.endswith(".log") for name in bundle.namelist()))
+                (evidence / "backend.log").write_text("different run")
+                with self.assertRaisesRegex(ValueError, "artifact changed"):
+                    PACKAGE.package(root / "stale.zip", evidence)
+                first = json.loads((evidence / "security-report.json").read_bytes())["run_id"]
+                runner.side_effect = lambda cmd, **kwargs: (
+                    execute(cmd, **kwargs)
+                    if cmd[0] == "git"
+                    else subprocess.CompletedProcess(cmd, 1, b"failed", b"")
+                )
+                self.assertEqual(verify.verify(evidence), 1)
+                archived = json.loads(
+                    (evidence / "runs" / first / "verification.json").read_bytes()
+                )
+                self.assertEqual(archived["state"], "passed")
+                self.assertEqual((evidence / "runs" / first / "backend.log").read_bytes(), b"ok")
+                for name in (
+                    "security-report.json",
+                    "public/security-report.json",
+                    "verification.json",
+                ):
+                    report = json.loads((evidence / name).read_bytes())
+                    self.assertEqual(report["state"], "failed")
+                    self.assertFalse(report["passed"])
+                    self.assertNotEqual(report["run_id"], first)
+                with self.assertRaises(ValueError):
+                    PACKAGE.package(root / "failed.zip", evidence)
+
     def test_components_and_rebuild_resources_are_included(self):
         names = {path.relative_to(ROOT).as_posix() for path in PACKAGE.collect_files()}
         for required in (

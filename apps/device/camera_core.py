@@ -81,9 +81,11 @@ class CameraManager:
 
             def release_camera():
                 # Timed-out jobs remain queued; cancel them before asking the camera to stop.
-                for release in (camera.cancel_all_and_flush, camera.stop, camera.close):
+                for method in ("cancel_all_and_flush", "stop", "close"):
                     try:
-                        release()
+                        release = getattr(camera, method, None)
+                        if release:
+                            release()
                     except Exception:
                         logging.getLogger(__name__).exception("Camera release failed")
 

@@ -22,12 +22,6 @@ header {
   align-items: flex-start;
   margin-bottom: 30px;
 }
-.eyebrow {
-  font-size: 11px;
-  letter-spacing: 2px;
-  color: #647386;
-  font-weight: 700;
-}
 h1 {
   font-size: clamp(26px, 3.5vw, 40px);
   letter-spacing: -1.4px;
@@ -205,12 +199,6 @@ button:disabled {
 .tip {
   font-size: 12px;
   margin-top: 16px;
-}
-.scope {
-  font-size: 11px;
-  line-height: 1.8;
-  border-top: 1px solid #e9edf2;
-  padding-top: 16px;
 }
 .results {
   padding: 18px;

@@ -5,7 +5,9 @@ import ast
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +24,7 @@ FILES = (
     "SECURITY.md",
     "compose.yaml",
     "compose.device.yaml",
+    "compose.device.simulator.yaml",
     "compose.tls.yaml",
     ".dockerignore",
     "apps/api/config.py",
@@ -45,6 +48,7 @@ FILES = (
     "apps/android/settings.gradle",
     "apps/android/build.gradle",
     "apps/android/gradle.properties",
+    "apps/android/version.properties",
     "apps/android/app/build.gradle",
     "apps/android/build_sdk.py",
     "apps/android/test_jvm.py",
@@ -107,12 +111,79 @@ def source_hashes():
     }
 
 
+def source_digest(hashes):
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+CHECK_NAMES = (
+    "repository",
+    "python-lint",
+    "python-format",
+    "protocol-wheel",
+    "backend",
+    "frontend-tests",
+    "frontend-lint",
+    "frontend-types",
+    "frontend-format",
+    "frontend-build",
+)
+
+
+def release_evidence(evidence, hashes):
+    manifest = evidence / "verification.json"
+    if manifest.is_symlink():
+        raise ValueError("The verification manifest must be a regular file")
+    raw = manifest.read_bytes()
+    report = json.loads(raw)
+    summary_fields = {
+        "created_at",
+        "scope",
+        "passed",
+        "checks",
+        "source_digest",
+        "git_sha",
+        "environment",
+        "state",
+        "run_id",
+    }
+    if (
+        not isinstance(report, dict)
+        or set(report) != summary_fields | {"artifacts", "source_hashes"}
+        or report.get("passed") is not True
+        or report.get("state") != "passed"
+        or report.get("source_hashes") != hashes
+        or report.get("source_digest") != source_digest(hashes)
+        or [(item["name"], item["exit_code"]) for item in report["checks"]]
+        != [(name, 0) for name in CHECK_NAMES]
+    ):
+        raise ValueError("Run deploy/verify.py after the last source change before packaging")
+    expected = {name + ".log" for name in CHECK_NAMES} | {"public/security-report.json"}
+    if set(report.get("artifacts", {})) != expected:
+        raise ValueError("Incomplete verification artifact manifest")
+    contents = {"verification.json": raw}
+    for name in sorted(expected):
+        path = evidence / name
+        if path.is_symlink() or not path.resolve().is_relative_to(evidence):
+            raise ValueError(f"Invalid verification artifact: {name}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != report["artifacts"][name]:
+            raise ValueError(f"Verification artifact changed: {name}")
+        # Full logs can contain machine paths or diagnostic context. Keep them local;
+        # their hashes remain in the manifest so an operator can verify them later.
+        if name == "public/security-report.json":
+            contents[name] = data
+    if json.loads(contents["public/security-report.json"]) != {
+        key: report[key] for key in summary_fields
+    }:
+        raise ValueError("Published summary and verification manifest describe different runs")
+    return contents
+
+
 def package(archive, evidence=None):
     files = collect_files()
     evidence = Path(evidence).resolve() if evidence is not None else ROOT / "releases/verification"
-    report = json.loads((evidence / "verification.json").read_text(encoding="utf-8"))
-    if report.get("passed") is not True or report.get("source_hashes") != source_hashes():
-        raise ValueError("Run deploy/verify.py after the last source change before packaging")
+    hashes = source_hashes()
+    verified = release_evidence(evidence, hashes)
     manifest = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "kind": "software-source-release",
@@ -127,32 +198,45 @@ def package(archive, evidence=None):
         "files": {},
     }
     archive.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=archive.parent) as directory:
+        staged = Path(directory) / archive.name
+        write_bundle(staged, manifest, files, hashes, verified)
+        if (evidence / "verification.json").read_bytes() != verified[
+            "verification.json"
+        ] or hashes != source_hashes():
+            raise ValueError("Verification or source changed during packaging")
+        with staged.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        # Publish only a complete archive; a second publisher cannot overwrite it.
+        if os.name == "nt":
+            staged.rename(archive)
+        else:
+            os.link(staged, archive)
+    archive.with_suffix(archive.suffix + ".sha256").write_text(
+        f"{digest}  {archive.name}\n", encoding="ascii"
+    )
+    print(f"{archive}: {len(files)} files, SHA-256 {digest}")
+
+
+def write_bundle(archive, manifest, files, hashes, verified):
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
         for path in files:
             name = path.relative_to(ROOT).as_posix()
             content = path.read_bytes()
             manifest["files"][name] = hashlib.sha256(content).hexdigest()
-            if manifest["files"][name] != report["source_hashes"].get(name):
+            if manifest["files"][name] != hashes.get(name):
                 raise ValueError(f"Source changed during packaging: {name}")
             bundle.writestr(name, content)
-        for path in sorted(evidence.iterdir()):
-            if path.is_file() and path.suffix in {".log", ".json"}:
-                content = path.read_bytes()
-                name = "verification/" + path.name
-                manifest["files"][name] = hashlib.sha256(content).hexdigest()
-                bundle.writestr(name, content)
+        for relative, content in verified.items():
+            name = "verification/" + relative
+            manifest["files"][name] = hashlib.sha256(content).hexdigest()
+            bundle.writestr(name, content)
         bundle.writestr("RELEASE_MANIFEST.json", json.dumps(manifest, indent=2))
     # Read back every file and compare bytes to the manifest before delivery.
     with zipfile.ZipFile(archive) as bundle:
         for name, digest in manifest["files"].items():
             if hashlib.sha256(bundle.read(name)).hexdigest() != digest:
                 raise ValueError(f"Release checksum mismatch: {name}")
-    with archive.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    archive.with_suffix(archive.suffix + ".sha256").write_text(
-        f"{digest}  {archive.name}\n", encoding="ascii"
-    )
-    print(f"{archive}: {len(files)} files, SHA-256 {digest}")
 
 
 if __name__ == "__main__":

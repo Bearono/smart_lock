@@ -1,6 +1,7 @@
 """Explicit additive schema upgrades and readiness verification."""
 
 from sqlalchemy import inspect, text
+from sqlalchemy.schema import CreateIndex
 from app.extensions import db
 
 
@@ -16,7 +17,15 @@ def upgrade_schema():
             "confirmed": "BOOLEAN NOT NULL DEFAULT 1",
             "transcript": "BLOB",
         },
+        "media_assets": {
+            "encrypted_content": "LONGBLOB"
+            if db.engine.dialect.name in ("mysql", "mariadb")
+            else "BLOB"
+        },
         "door_commands": {
+            "executed_at": "DOUBLE PRECISION",
+            "receipt_status": "VARCHAR(20)",
+            "reported_status": "VARCHAR(20)",
             "user_id": "INTEGER",
             "guest_pass_id": "INTEGER",
             "failure_reason": "VARCHAR(40)",
@@ -27,7 +36,11 @@ def upgrade_schema():
             "device_id": "VARCHAR(50)",
             "requires_totp": "BOOLEAN DEFAULT 0",
         },
-        "unlock_tokens": {"device_id": "VARCHAR(50)", "command_id": "VARCHAR(32)"},
+        "unlock_tokens": {
+            "device_id": "VARCHAR(50)",
+            "command_id": "VARCHAR(32)",
+            "guest_exchange_id": "VARCHAR(64)",
+        },
         "guest_passes": {"device_id": "VARCHAR(50)"},
         "devices": {
             "display_name": "VARCHAR(60)",
@@ -40,6 +53,7 @@ def upgrade_schema():
         },
         "access_logs": {"device_id": "VARCHAR(50)", "command_id": "VARCHAR(32)"},
         "alarm_logs": {
+            "device_id": "VARCHAR(50)",
             "status": "VARCHAR(20) DEFAULT 'pending'",
             "handled_by": "VARCHAR(80)",
             "handled_at": "DATETIME",
@@ -67,6 +81,13 @@ def upgrade_schema():
         for column_name, ddl in columns.items():
             if column_name not in existing_columns:
                 db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {ddl}"))
+    for table_name in ("unlock_tokens", "alarm_logs", "access_logs"):
+        if table_name in existing_tables:
+            for index in db.metadata.tables[table_name].indexes:
+                if db.engine.dialect.name == "sqlite":
+                    db.session.execute(CreateIndex(index, if_not_exists=True))
+                else:
+                    index.create(db.session.connection(), checkfirst=True)
     if "mfa_credentials" in existing_tables:
         if db.engine.dialect.name in ("mysql", "mariadb"):
             db.session.execute(
@@ -80,7 +101,72 @@ def upgrade_schema():
 
         migrate_media()
     migrate_portal_authority()
+    migrate_rejected_grants()
     db.session.commit()
+    if "media_assets" in existing_tables:
+        from app.media_storage import clean_legacy_files
+
+        clean_legacy_files()
+
+
+def migrate_rejected_grants():
+    from app.authorization import reject_access
+    from app.models import (
+        AccessLog,
+        DeviceGrant,
+        FaceEnrollment,
+        FaceEnrollmentRequest,
+        PortalMigration,
+        User,
+    )
+    from app.access_management import set_device_grant
+    from app.provisioning import validate_device_id
+
+    version = "revoked-grants-v2"
+    if db.session.get(PortalMigration, version):
+        return
+    if db.engine.dialect.name in ("mysql", "mariadb"):
+        db.session.execute(text("ALTER TABLE access_logs MODIFY action VARCHAR(160)"))
+    # Older audit strings were truncated at 100 chars. Never guess a truncated door.
+    for log in AccessLog.query.filter(
+        AccessLog.device_id.is_(None),
+        db.or_(AccessLog.action.like("GRANT:%"), AccessLog.action.like("REVOKE:%")),
+    ).yield_per(100):
+        parts = log.action.split(":")
+        if len(parts) == 3 and len(log.action) < 100 and validate_device_id(parts[2]):
+            log.device_id = parts[2]
+    for user in User.query.filter_by(status="rejected", role="user"):
+        reject_access(user, "migration")
+    # Repair legacy accounts already reapproved before this release. A grant
+    # survives only if the audit trail shows an explicit regrant after rejection.
+    for user in User.query.filter_by(status="approved", role="user"):
+        last_reject = (
+            AccessLog.query.filter_by(action=f"ADMIN_REJECT_USER_{user.username}")
+            .order_by(AccessLog.id.desc())
+            .first()
+        )
+        if last_reject:
+            if last_reject.timestamp is not None:
+                FaceEnrollmentRequest.query.filter(
+                    FaceEnrollmentRequest.user_id == user.id,
+                    FaceEnrollmentRequest.requested_at <= last_reject.timestamp,
+                ).delete(synchronize_session=False)
+                FaceEnrollment.query.filter(
+                    FaceEnrollment.user_id == user.id,
+                    FaceEnrollment.status == "requested",
+                    FaceEnrollment.updated_at <= last_reject.timestamp,
+                ).update(
+                    {"status": "failed", "attempt": None, "candidate": None},
+                    synchronize_session=False,
+                )
+            for grant in DeviceGrant.query.filter_by(user_id=user.id).all():
+                later_grant = AccessLog.query.filter(
+                    AccessLog.id > last_reject.id,
+                    AccessLog.action == f"GRANT:{user.username}:{grant.device_id}",
+                ).first()
+                if not later_grant:
+                    set_device_grant(user, grant.device_id, granted=False, actor="migration")
+    db.session.add(PortalMigration(version=version))
 
 
 def migrate_portal_authority():

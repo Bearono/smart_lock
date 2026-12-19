@@ -33,7 +33,7 @@ class RemoteSimulatedActuator:
         self.http = session or requests.Session()
         self.http.trust_env = False
 
-    def _post(self, path, payload):
+    def _post(self, path, payload, *, optional=False):
         body, headers = sign(self.secret, path, payload)
         response = self.http.post(
             self.endpoint + path,
@@ -43,6 +43,8 @@ class RemoteSimulatedActuator:
             timeout=(2, 3),
             allow_redirects=False,
         )
+        if optional and response.status_code == 404:
+            return None
         if response.status_code != 200 or len(response.content) > 4096:
             raise RuntimeError("Simulated actuator did not return a bounded success response")
         value = response.json()
@@ -51,9 +53,14 @@ class RemoteSimulatedActuator:
         return value
 
     def execute_command(self, command):
-        value = self._post("/commands", command)
-        if value.get("id") != command["id"] or value.get("status") not in ("executed", "failed"):
-            raise ValueError("Simulated command receipt mismatch")
+        return self._post("/commands", command)
+
+    def lookup_receipt(self, command):
+        result = self._post("/receipt", {"id": command["id"]}, optional=True)
+        return result["receipt"] if result is not None else None
+
+    def confirm_receipt(self, command_id):
+        self._post("/receipt/confirm", {"id": command_id}, optional=True)
 
     def set_state(self, target):
         raise ValueError("Simulated actuation requires a bounded command identity")

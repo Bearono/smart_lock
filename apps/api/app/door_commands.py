@@ -1,5 +1,6 @@
 """Short-lived commands replace indefinite desired unlock state."""
 
+import math
 import time
 import uuid
 from datetime import datetime
@@ -112,10 +113,19 @@ def current(device_id):
     return command if command and refresh(command, now).status == "pending" else None
 
 
-def acknowledge(command, status, reported_status, failure_reason=None, execution_mode="UNKNOWN"):
+def acknowledge(
+    command,
+    status,
+    reported_status,
+    failure_reason=None,
+    execution_mode="UNKNOWN",
+    executed_at=None,
+):
     """Validate and atomically record a receipt; identical receipts are idempotent."""
-    if not isinstance(status, str) or status not in ("executed", "failed"):
+    if not isinstance(status, str) or status not in ("executed", "failed", "unconfirmed"):
         return Acknowledgement("Invalid command acknowledgement", 400)
+    if reported_status not in ("LOCKED", "UNLOCKED", "UNKNOWN", None):
+        return Acknowledgement("Invalid observed state", 400)
     if execution_mode not in ("PHYSICAL", "SIMULATED", "UNKNOWN"):
         return Acknowledgement("Invalid execution mode", 400)
     if failure_reason is not None and (
@@ -129,26 +139,68 @@ def acknowledge(command, status, reported_status, failure_reason=None, execution
         }
     ):
         return Acknowledgement("Invalid failure reason", 400)
+    if status == "unconfirmed" and (
+        failure_reason != "COMMAND_INTERRUPTED" or executed_at is not None
+    ):
+        return Acknowledgement("Unconfirmed execution requires an unknown execution time", 400)
     if status == "executed" and failure_reason is not None:
         return Acknowledgement("Successful receipt cannot contain a failure reason", 400)
     if status == "executed" and reported_status != command.target_status:
         return Acknowledgement("Sensor state does not confirm the command target", 400)
+    if executed_at is not None and (
+        type(executed_at) not in (int, float) or not math.isfinite(executed_at)
+    ):
+        return Acknowledgement("Invalid execution timestamp", 400)
     now = time.time()
+
+    def previous_receipt():
+        recorded = command.receipt_status or command.status
+        if recorded not in ("executed", "failed", "unconfirmed"):
+            return None
+        same = (
+            status == recorded
+            and command.failure_reason == failure_reason
+            and (command.execution_mode or "UNKNOWN") == execution_mode
+            and (
+                command.receipt_status is None
+                or (
+                    command.executed_at == executed_at
+                    and command.reported_status == reported_status
+                )
+            )
+        )
+        return (
+            Acknowledgement("Acknowledgement already recorded", 200)
+            if same
+            else Acknowledgement("Conflicting receipt", 409)
+        )
+
+    already = previous_receipt()
+    if already:
+        return already
+    if executed_at is not None and not (
+        command.created_at <= executed_at < command.expires_at and executed_at <= now + 5
+    ):
+        return Acknowledgement("Execution outside command lifetime", 400)
     refresh(command, now)
-    if command.status == status:
-        if (
-            command.failure_reason != failure_reason
-            or (command.execution_mode or "UNKNOWN") != execution_mode
-        ):
-            return Acknowledgement("Receipt conflicts with the recorded failure reason", 409)
-        return Acknowledgement("Acknowledgement already recorded", 200)
+    # Legacy devices lack an execution time. Their successes are admissible only
+    # while the original authorization is live. A failure cannot grant access.
+    eligible = ["pending"]
+    if executed_at is not None or status in ("failed", "unconfirmed"):
+        eligible.extend(("expired", "revoked", "superseded"))
     changed = DoorCommand.query.filter(
         DoorCommand.id == command.id,
-        DoorCommand.status == "pending",
-        DoorCommand.expires_at > now,
+        DoorCommand.status.in_(eligible),
+        DoorCommand.receipt_status.is_(None),
     ).update(
         {
-            "status": status,
+            "status": db.case(
+                (DoorCommand.status.in_(("revoked", "superseded")), DoorCommand.status),
+                else_=status,
+            ),
+            "receipt_status": status,
+            "reported_status": reported_status,
+            "executed_at": executed_at,
             "acknowledged_at": now,
             "failure_reason": failure_reason,
             "execution_mode": execution_mode,
@@ -158,11 +210,4 @@ def acknowledge(command, status, reported_status, failure_reason=None, execution
     db.session.refresh(command)
     if changed:
         return Acknowledgement("Acknowledgement recorded", 200)
-    if command.status == status:
-        if (
-            command.failure_reason != failure_reason
-            or (command.execution_mode or "UNKNOWN") != execution_mode
-        ):
-            return Acknowledgement("Receipt conflicts with the recorded failure reason", 409)
-        return Acknowledgement("Acknowledgement already recorded", 200)
-    return Acknowledgement("Command expired, revoked, superseded or already acknowledged", 409)
+    return previous_receipt() or Acknowledgement("Command expired, revoked or superseded", 409)

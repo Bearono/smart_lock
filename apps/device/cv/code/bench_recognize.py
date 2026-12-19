@@ -98,6 +98,7 @@ def _iter_frames(source: str, path: Optional[str], frames: int):
             raise RuntimeError(f"目录里没有图片: {path}")
         count = 0
         while count < frames:
+            before = count
             for fp in files:
                 if count >= frames:
                     break
@@ -106,6 +107,8 @@ def _iter_frames(source: str, path: Optional[str], frames: int):
                     continue
                 yield frame
                 count += 1
+            if count == before:
+                raise RuntimeError(f"目录里没有可解码的图片: {path}")
         return
 
     raise ValueError(f"未知 source: {source}")

@@ -116,6 +116,31 @@ class TLSDeliveryTests(unittest.TestCase):
                 for file in directory.glob("*"):
                     os.chmod(file, 0o600)
 
+    def test_renewal_stages_only_public_files_and_preserves_the_trusted_ca(self):
+        initial, repair = load("init_local_tls"), load("repair_local_tls")
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "deploy/tls"
+            try:
+                with patch.object(initial, "ROOT", root), patch("sys.argv", ["init_local_tls"]):
+                    initial.main()
+                out = root / "renewal"
+                old = x509.load_pem_x509_certificate((directory / "server.crt").read_bytes())
+                memo = repair.stage(
+                    directory / "ca.crt", directory / "ca.key", [directory / "server.crt"], out, 180
+                )
+                new = x509.load_pem_x509_certificate((out / "server.crt").read_bytes())
+                self.assertTrue(memo["expiry_extended"])
+                self.assertGreater(new.not_valid_after_utc, old.not_valid_after_utc)
+                self.assertEqual((out / "ca.crt").read_bytes(), (directory / "ca.crt").read_bytes())
+                self.assertEqual(list(out.glob("*.key")), [])
+                memory_handshake(
+                    directory / "ca.crt", out / "server.crt", directory / "server.key", "localhost"
+                )
+            finally:
+                for path in directory.glob("*"):
+                    os.chmod(path, 0o600)
+
     def test_repair_restores_strict_validation_without_changing_keys_names_or_expiry(self):
         initial, repair = load("init_local_tls"), load("repair_local_tls")
         with TemporaryDirectory() as temporary:

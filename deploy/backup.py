@@ -8,6 +8,7 @@ import sqlite3
 import shutil
 import tempfile
 import os
+import re
 from contextlib import closing
 import zipfile
 
@@ -18,21 +19,63 @@ def check_database(path):
             raise ValueError("Database integrity check failed")
 
 
-def backup(source, archive):
+def legacy_captures(database):
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(media_assets)")}
+        if not columns:
+            return None  # Pre-registry databases cannot identify unreferenced captures.
+        query = "SELECT filename FROM media_assets"
+        if "encrypted_content" in columns:
+            query += " WHERE encrypted_content IS NULL"
+        return {row[0] for row in connection.execute(query)}
+
+
+def backup(source, archive, captures=None):
     source, archive = Path(source).resolve(), Path(archive).resolve()
     check_database(source / "smart_lock.db")
     if archive.is_relative_to(source):
         raise ValueError("Backup archive must be outside the data directory")
+    if archive.exists():
+        raise FileExistsError(archive)
+    directory = Path(captures or os.environ.get("UPLOAD_FOLDER") or source / "captures").resolve()
+    referenced = legacy_captures(source / "smart_lock.db")
+    if referenced and not directory.is_relative_to(source):
+        raise ValueError("Legacy capture files must be inside the backed-up data directory")
+    with tempfile.TemporaryDirectory(prefix=".smart-lock-backup-", dir=archive.parent) as temp:
+        staged = Path(temp) / "backup.zip"
+        write_backup(staged, source, directory, referenced)
+        with zipfile.ZipFile(staged) as completed:
+            if completed.testzip() is not None:
+                raise ValueError("Backup archive integrity check failed")
+        if os.name == "nt":
+            staged.rename(archive)  # MoveFile refuses an existing destination.
+        else:
+            os.link(staged, archive)
+
+
+def write_backup(staged, source, directory, referenced):
     manifest = {}
-    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as output:
+    with zipfile.ZipFile(staged, "x", compression=zipfile.ZIP_DEFLATED) as output:
         for path in sorted(source.rglob("*")):
             if path.is_symlink():
                 raise ValueError("Symlinks are not supported in data backups")
             if path.is_file():
+                if (
+                    path.parent == directory
+                    and referenced is not None
+                    and re.fullmatch(r"[0-9a-f]{32}\.jpg", path.name)
+                    and path.name not in referenced
+                ):
+                    continue
                 name = path.relative_to(source).as_posix()
-                with path.open("rb") as handle:
-                    manifest[name] = hashlib.file_digest(handle, "sha256").hexdigest()
-                output.write(path, name)
+                digest = hashlib.sha256()
+                with path.open("rb") as handle, output.open(name, "w", force_zip64=True) as entry:
+                    while block := handle.read(1024 * 1024):
+                        digest.update(block)
+                        entry.write(block)
+                manifest[name] = digest.hexdigest()
+        if referenced and any(not (directory / name).is_file() for name in referenced):
+            raise ValueError("Referenced legacy capture file missing; backup is incomplete")
         output.writestr("manifest.json", json.dumps(manifest, sort_keys=True))
 
 

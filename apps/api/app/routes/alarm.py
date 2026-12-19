@@ -6,6 +6,7 @@ from flask_jwt_extended import get_jwt_identity
 from app.extensions import db
 from app.models import AlarmLog, AlarmDelivery
 from app.notifications import queue_alarm
+from app.validation import pagination
 from .admin import admin_required
 
 
@@ -26,41 +27,46 @@ def trigger_alarm():
     ):
         return jsonify(msg="Invalid alarm type or message"), 400
 
-    saved_path = None
-
     new_alarm = AlarmLog(
         alarm_type=alarm_type,
         message=message,
-        snapshot_path=saved_path,
         status="pending",
     )
     db.session.add(new_alarm)
     queue_alarm(new_alarm)
     db.session.commit()
 
-    return jsonify({"status": "success", "snapshot": saved_path}), 200
+    return jsonify(status="success", snapshot=None), 200
 
 
 @alarm_bp.route("/api/alarms", methods=["GET"])
 @admin_required
 def get_alarms():
     status = request.args.get("status")
-    limit = min(100, max(1, request.args.get("limit", 10, type=int)))
+    page, limit = pagination(request.args, size_key="limit")
 
     query = AlarmLog.query
     if status:
         query = query.filter_by(status=status)
 
-    logs = query.order_by(AlarmLog.timestamp.desc()).limit(limit).all()
+    total = query.count()
+    logs = (
+        query.order_by(AlarmLog.timestamp.desc(), AlarmLog.id.desc())
+        .offset((page - 1) * limit)
+        .limit(limit)
+        .all()
+    )
     deliveries = {
         item.alarm_id: item.status
         for item in AlarmDelivery.query.filter(
             AlarmDelivery.alarm_id.in_([log.id for log in logs])
         ).all()
     }
-    return jsonify(
+    response = jsonify(
         [dict(log.to_dict(), email_status=deliveries.get(log.id, "untracked")) for log in logs]
-    ), 200
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return response
 
 
 @alarm_bp.route("/api/alarms/<int:alarm_id>", methods=["PATCH"])

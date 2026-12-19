@@ -7,6 +7,7 @@ export interface Device {
   actuator_status: 'AVAILABLE' | 'UNAVAILABLE' | 'ERROR' | 'UNKNOWN'
   execution_mode: 'PHYSICAL' | 'SIMULATED' | 'UNKNOWN'
   is_online: boolean
+  enabled: boolean
   battery: number | null
   last_update: string | null
 }
@@ -44,6 +45,7 @@ export function parseDevice(value: unknown): Device {
       ? item.execution_mode
       : 'UNKNOWN') as Device['execution_mode'],
     is_online: item.is_online,
+    enabled: item.enabled === undefined || item.enabled === true,
     battery:
       typeof item.battery === 'number' &&
       Number.isInteger(item.battery) &&

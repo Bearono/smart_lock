@@ -15,9 +15,14 @@
         }}
       </p>
       <span v-if="executionMode === 'SIMULATED' && status !== 'executed'">模拟门锁</span>
-      <span v-if="failureMessage">{{ failureMessage }}</span>
+      <span v-if="detail">{{ detail }}</span>
       <small class="mono">命令 ID：{{ commandId }}</small>
-      <button v-if="status === 'unknown'" class="button button--small" type="button" @click="start">
+      <button
+        v-if="['unknown', 'expired', 'superseded', 'revoked'].includes(status) && !detail"
+        class="button button--small"
+        type="button"
+        @click="start"
+      >
         查询原命令结果
       </button>
     </div>
@@ -26,7 +31,7 @@
 
 <script>
 import { lock } from '../../shared/api/index.ts'
-import { commandLabels, normalizeCommandStatus, commandFailureMessage } from './commandStatus.js'
+import { commandLabels, normalizeCommandStatus, commandDetail } from './commandStatus.js'
 
 export default {
   name: 'CommandStatus',
@@ -37,7 +42,7 @@ export default {
   emits: ['settled'],
   data: () => ({
     status: 'pending',
-    failureMessage: '',
+    detail: '',
     executionMode: 'UNKNOWN',
     labels: commandLabels,
     timer: null,
@@ -57,18 +62,18 @@ export default {
       const generation = ++this.generation
       const deadline = Date.now() + 45000
       this.status = 'pending'
-      this.failureMessage = ''
+      this.detail = ''
       this.executionMode = 'UNKNOWN'
       const poll = async () => {
         let status = 'unknown'
-        let failureMessage = ''
+        let detail = ''
         let executionMode = 'UNKNOWN'
         try {
           const response = this.credential
             ? await lock.getTokenCommand(this.credential.unlock_token, this.credential.device_id)
             : await lock.getCommand(this.commandId)
           status = normalizeCommandStatus(response.data)
-          failureMessage = commandFailureMessage(response.data)
+          detail = commandDetail(response.data)
           executionMode = response.data.execution_mode || 'UNKNOWN'
         } catch {
           /* Keep querying until the bounded observation window ends. */
@@ -82,7 +87,7 @@ export default {
           status = 'unknown'
         }
         this.status = status
-        this.failureMessage = failureMessage
+        this.detail = detail
         this.executionMode = executionMode
         this.$emit('settled', status)
       }
@@ -126,6 +131,7 @@ export default {
 .command-status--revoked p {
   color: var(--danger);
 }
+.command-status--unconfirmed,
 .command-status--unknown,
 .command-status--expired {
   background: #fffaef;

@@ -138,6 +138,8 @@ function render() {
       results = $("results");
     results.replaceChildren(node("h3", "本次检测"));
     for (const [name, value] of [
+      ["识别结果", latest.recognition === "accepted" ? "接受" : "拒绝"],
+      ["场景预期", latest.expected_recognition === "accepted" ? "接受" : "拒绝"],
       ["人脸数量", a.face_count],
       [
         "身份匹配",
@@ -155,11 +157,7 @@ function render() {
     results.append(
       node(
         "p",
-        latest.sample_passed
-          ? "本次样本检查通过"
-          : a.face_count !== 1
-            ? "请保证画面中只有一张完整人脸"
-            : "本次样本未通过检查",
+        latest.sample_passed ? "识别结果符合场景预期" : "识别结果与场景预期不符",
         "verdict" + (latest.sample_passed ? "" : " warning"),
       ),
     );
@@ -186,8 +184,8 @@ function render() {
             : item.status === "failed"
               ? "未完成"
               : item.sample_passed
-                ? "样本通过"
-                : "样本未通过",
+                ? "符合预期"
+                : "与预期不符",
         ),
       );
       $("trials").append(row);

@@ -9,13 +9,17 @@ import subprocess
 import sys
 import time
 import hashlib
+import os
+import tempfile
+import uuid
+from contextlib import contextmanager
 import platform
-from package_release import source_hashes
+from package_release import CHECK_NAMES, source_digest, source_hashes
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def verify(output):
+def commands(output):
     npm = shutil.which("npm.cmd" if sys.platform == "win32" else "npm")
     if npm is None:
         raise RuntimeError("Node/npm is required for software acceptance")
@@ -74,58 +78,130 @@ def verify(output):
         ("frontend-format", [npm, "run", "format:check"], frontend),
         ("frontend-build", [npm, "run", "build"], frontend),
     ]
+    if tuple(name for name, _, _ in checks) != CHECK_NAMES:
+        raise RuntimeError("Checks and release manifest disagree")
+    return checks
+
+
+def write_json(path, value, *, public=False):
+    data = (json.dumps(value, indent=2) + "\n").encode()
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        staged = Path(handle.name)
+        try:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        if public:
+            staged.chmod(0o644)
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+    return hashlib.sha256(data).hexdigest()
+
+
+@contextmanager
+def output_lock(directory):
+    # A process-scoped lock also releases after a crash, unlike a marker file.
+    with (directory / ".verification.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("This output directory already has an active verification") from exc
+        yield
+
+
+def publish(output, report):
+    summary = {
+        key: value for key, value in report.items() if key not in ("artifacts", "source_hashes")
+    }
+    report["artifacts"]["public/security-report.json"] = write_json(
+        output / "public/security-report.json", summary, public=True
+    )
+    run = output / "runs" / report["run_id"]
+    write_json(run / "security-report.json", summary)
+    write_json(run / "verification.json", report)
+    # Older scripts read this local path; only the public subdirectory is mounted.
+    write_json(output / "security-report.json", summary)
+    write_json(output / "verification.json", report)
+
+
+def verify(output):
     output.mkdir(parents=True, exist_ok=True)
+    (output / "public").mkdir(exist_ok=True)
+    with output_lock(output):
+        return run_checks(output)
+
+
+def run_checks(output):
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "scope": "software automated acceptance; excludes browser, container runtime and hardware",
         "passed": False,
         "checks": [],
-        "source_hashes": source_hashes(),
+        "source_hashes": {},
+        "source_digest": "",
+        "git_sha": "unversioned",
+        "environment": f"{platform.system()} / Python {platform.python_version()}",
+        "state": "running",
+        "run_id": uuid.uuid4().hex,
+        "artifacts": {},
     }
-    git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    report["git_sha"] = git.stdout.strip() if git.returncode == 0 else None
-    report["source_digest"] = hashlib.sha256(
-        json.dumps(report["source_hashes"], sort_keys=True).encode()
-    ).hexdigest()
-    report["environment"] = f"{platform.system()} / Python {platform.python_version()}"
-    for name, command, directory in checks:
-        start = time.monotonic()
-        print(f"Running {name}", flush=True)
-        try:
-            result = subprocess.run(command, cwd=directory, capture_output=True, timeout=600)
-            log = result.stdout + result.stderr
-            code = result.returncode
-        except subprocess.TimeoutExpired as exc:
-            log = (exc.stdout or b"") + (exc.stderr or b"") + b"\nVerification timed out\n"
-            code = 124
-        (output / f"{name}.log").write_bytes(log)
-        report["checks"].append(
-            {"name": name, "exit_code": code, "seconds": round(time.monotonic() - start, 3)}
-        )
-        (output / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-        if code:
-            print(log.decode("utf-8", errors="replace"), file=sys.stderr)
-            return code
-    if report["source_hashes"] != source_hashes():
-        print(
-            "Source changed during verification; rerun against a stable workspace", file=sys.stderr
-        )
-        return 1
-    report["passed"] = True
-    (output / "verification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    summary = {
-        key: report[key]
-        for key in (
-            "created_at",
-            "scope",
-            "passed",
-            "checks",
-            "git_sha",
-            "source_digest",
-            "environment",
-        )
-    }
-    (output / "security-report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    run = output / "runs" / report["run_id"]
+    run.mkdir(parents=True)
+    publish(output, report)
+    try:
+        report["source_hashes"] = source_hashes()
+        report["source_digest"] = source_digest(report["source_hashes"])
+        if shutil.which("git"):
+            git = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+            )
+            if git.returncode == 0:
+                report["git_sha"] = git.stdout.strip()
+        publish(output, report)
+        for name, command, directory in commands(output):
+            start = time.monotonic()
+            print(f"Running {name}", flush=True)
+            try:
+                result = subprocess.run(command, cwd=directory, capture_output=True, timeout=600)
+                log = result.stdout + result.stderr
+                code = result.returncode
+            except subprocess.TimeoutExpired as exc:
+                log = (exc.stdout or b"") + (exc.stderr or b"") + b"\nVerification timed out\n"
+                code = 124
+            (output / f"{name}.log").write_bytes(log)
+            (run / f"{name}.log").write_bytes(log)
+            report["artifacts"][f"{name}.log"] = hashlib.sha256(log).hexdigest()
+            report["checks"].append(
+                {"name": name, "exit_code": code, "seconds": round(time.monotonic() - start, 3)}
+            )
+            if code:
+                print(log.decode("utf-8", errors="replace"), file=sys.stderr)
+                return code
+            publish(output, report)
+        if report["source_hashes"] != source_hashes():
+            print(
+                "Source changed during verification; rerun against a stable workspace",
+                file=sys.stderr,
+            )
+            return 1
+        report["passed"] = True
+    finally:
+        report["state"] = "passed" if report["passed"] else "failed"
+        publish(output, report)
     print(f"All automated software checks passed. Evidence: {output}")
     return 0
 

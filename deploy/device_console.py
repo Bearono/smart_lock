@@ -14,15 +14,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = Path(__file__).resolve().parent / "device_console"
-LABELS = {
-    "live_front",
-    "live_angle",
-    "live_dim",
-    "screen_photo",
-    "print_photo",
-    "empty",
-    "multiple",
-}
+LIVE_LABELS = {"live_front", "live_angle", "live_dim"}
+LABELS = LIVE_LABELS | {"screen_photo", "print_photo", "empty", "multiple"}
 
 
 def command_json(command, *, script=None, timeout=45):
@@ -48,40 +41,8 @@ class CameraController:
             raise ValueError("Invalid remote installation path")
         self.device_id, self.ssh, self.remote_root = device_id, ssh, remote_root
 
-    def capture(self):
-        script = (
-            "device_id="
-            + repr(self.device_id)
-            + "\n"
-            + """
-import base64,json,time
-from pathlib import Path
-import requests
-from app import create_app,db
-from app.models import DeviceProvisioning,MediaAsset
-from app.device_commands import signed_command
-from app.media_storage import unprotect
-from app.time_contract import timestamp
-app=create_app()
-with app.app_context():
- p=DeviceProvisioning.query.filter_by(device_id=device_id,enabled=True).one()
- body,headers=signed_command(device_id,'/capture_and_send',{})
- origin=p.service_url
- db.session.rollback()
- started=time.monotonic()
- r=requests.post(origin+'/capture_and_send',data=body,headers=headers,timeout=15,allow_redirects=False)
- r.raise_for_status()
- reply=r.json()
- if reply.get('status') != 'image_sent': raise ValueError('Capture not confirmed')
- filename=reply['info']['snapshot'].rsplit('/',1)[-1]
- asset=db.session.get(MediaAsset,filename)
- if not asset or asset.device_id!=device_id: raise ValueError('Invalid capture receipt')
- raw=unprotect((Path(app.config['UPLOAD_FOLDER'])/filename).read_bytes(),filename,device_id)
- print(json.dumps({'image64':base64.b64encode(raw).decode(),'received_at':timestamp(asset.created_at),
-                   'capture_seconds':round(time.monotonic()-started,3),'snapshot':reply['info']['snapshot']}))
-"""
-        )
-        result = command_json(
+    def backend_command(self, operation):
+        return command_json(
             [
                 "docker",
                 "compose",
@@ -92,12 +53,28 @@ with app.app_context():
                 "exec",
                 "-T",
                 "backend",
-                "python",
-                "-c",
-                script,
+                "flask",
+                "--app",
+                "run",
+                "diagnose-camera",
+                operation,
+                self.device_id,
             ],
             timeout=25,
         )
+
+    def check_mode(self):
+        try:
+            verified = self.backend_command("check")
+        except RuntimeError as exc:
+            raise RuntimeError(
+                "请检查设备连接，在设备设置 SMART_LOCK_ENTRY_MODE=diagnostic 并重启服务。"
+            ) from exc
+        if verified.get("stage") != "diagnostic":
+            raise RuntimeError("请先启用设备的相机联调模式。")
+
+    def capture(self):
+        result = self.backend_command("capture")
         image = base64.b64decode(result.pop("image64"), validate=True)
         if not 0 < len(image) <= 8 * 1024 * 1024:
             raise ValueError("Invalid image size")
@@ -194,11 +171,20 @@ class ConsoleState:
                 self.history = self.history[:100]
             result = self.controller.analyze(image)
             sample["analysis"] = result
-            sample["sample_passed"] = (
+            accepted = (
                 result["face_count"] == 1
                 and result["identity"] == self.expected
                 and result["similarity"] >= 0.90
                 and result["pad_score"] >= 0.80
+            )
+            expected = label in LIVE_LABELS
+            scene_matches = (label != "empty" or result["face_count"] == 0) and (
+                label != "multiple" or result["face_count"] > 1
+            )
+            sample.update(
+                recognition="accepted" if accepted else "rejected",
+                expected_recognition="accepted" if expected else "rejected",
+                sample_passed=accepted == expected and scene_matches,
             )
             sample["status"] = "complete"
         except Exception as exc:
@@ -330,9 +316,9 @@ def main():
         ssh += ["-o", "HostKeyAlias=" + args.ssh_host_alias]
     ssh += [args.ssh_target]
     origin = f"http://127.0.0.1:{args.port}"
-    state = ConsoleState(
-        CameraController(args.device_id, ssh, args.remote_root), args.output, args.expected_user
-    )
+    controller = CameraController(args.device_id, ssh, args.remote_root)
+    controller.check_mode()
+    state = ConsoleState(controller, args.output, args.expected_user)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, origin))
     server.daemon_threads = True
     print("Camera test console: " + origin, flush=True)

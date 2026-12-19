@@ -104,7 +104,8 @@ def verify(endpoint, key_path, ca_path):
     final = post("/state", {})
     assert final["reported_status"] == "LOCKED" and final["execution_mode"] == "SIMULATED"
     before = final["command_count"]
-    assert post("/commands", command("UNLOCKED"))["reported_status"] == "UNLOCKED"
+    opening = post("/commands", command("UNLOCKED"))
+    assert opening["reported_status"] == "UNLOCKED"
     until = time.monotonic() + 9
     while time.monotonic() < until:
         final = post("/state", {})
@@ -113,6 +114,12 @@ def verify(endpoint, key_path, ca_path):
         time.sleep(0.25)
     assert final["reported_status"] == "LOCKED" and final["command_count"] == before + 2
     checks["automatic_relock_observed"] = True
+    receipt_id = {"id": opening["id"]}
+    assert post("/receipt", receipt_id)["receipt"] == opening
+    post("/receipt/confirm", receipt_id)
+    post("/receipt/confirm", receipt_id)
+    assert post("/state", {})["command_count"] == final["command_count"]
+    checks["opening_receipt_survives_relock_and_idempotent_collection"] = True
     return {
         "passed": True,
         "architecture": health["architecture"],

@@ -59,6 +59,10 @@ def capture_candidate(feed, username):
         for name, other in load_templates().items()
     ):
         raise ValueError("Face already registered to another account")
+    # Last-frame inference or reading the template directory can finish after the budget.
+    # Never stage a candidate from a request that has already timed out upstream.
+    if time.monotonic() >= deadline:
+        raise ValueError("Enrollment capture timed out")
     return candidate
 
 
@@ -82,6 +86,8 @@ def register_enrollment(app, camera_feed, entry_gate, transmitter):
         return response
 
     def handle(operation):
+        if app.config.get("ENTRY_MODE") == "diagnostic":
+            return jsonify(msg="Enrollment is paused during camera diagnostics"), 409
         data = request.get_json() or {}
         attempt = data.get("attempt")
         try:
@@ -131,7 +137,7 @@ def register_enrollment(app, camera_feed, entry_gate, transmitter):
                 or staged.get("username") != username
                 or not secrets.compare_digest(staged.get("revision", ""), expected)
             ):
-                return jsonify(msg="Prepared enrollment expired"), 409
+                return jsonify(code="ENROLLMENT_EXPIRED", msg="Prepared enrollment expired"), 409
             install_template(username, staged["vector"], replace=True)
             staged.clear()
             reload_templates()

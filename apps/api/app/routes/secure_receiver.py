@@ -1,15 +1,14 @@
 """Private, validated, device-scoped media stored outside the web static root."""
 
 from io import BytesIO
-from pathlib import Path
 
-from flask import Blueprint, current_app, jsonify, request, send_file, abort
+from flask import Blueprint, jsonify, request, send_file, abort
 
 from app.extensions import db
 from app.routes.admin import admin_required
 from app.models import MediaAsset
 from app.permissions import require_device
-from app.media_storage import unprotect
+from app.media_storage import legacy_path, read_asset
 from app.media_ingest import save_snapshot_image
 from app.secure_payload import decrypt_secure_payload
 
@@ -23,10 +22,10 @@ def media(filename):
     if not asset:
         abort(404)
     require_device(asset.device_id)
-    path = Path(current_app.config["UPLOAD_FOLDER"]) / asset.filename
-    if not path.is_file():
+    try:
+        content = read_asset(asset)
+    except FileNotFoundError:
         abort(404)
-    content = unprotect(path.read_bytes(), asset.filename, asset.device_id)
     return send_file(BytesIO(content), mimetype="image/jpeg", conditional=False)
 
 
@@ -42,9 +41,11 @@ def clear_snapshot():
     if not asset:
         abort(404)
     require_device(asset.device_id)
-    (Path(current_app.config["UPLOAD_FOLDER"]) / asset.filename).unlink(missing_ok=True)
+    path = legacy_path(asset.filename) if asset.encrypted_content is None else None
     db.session.delete(asset)
     db.session.commit()
+    if path is not None:
+        path.unlink(missing_ok=True)
     return jsonify(msg="Snapshot cleared"), 200
 
 

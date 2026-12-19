@@ -20,7 +20,10 @@ const deviceList = useResource(
   }),
   []
 )
-const devices = deviceList.data
+const devices = computed(() => deviceList.data.value.filter((door) => door.enabled))
+const disabledIds = computed(
+  () => new Set(deviceList.data.value.filter((door) => !door.enabled).map((door) => door.device_id))
+)
 const enrollments = useResource<Enrollment[], [number]>(
   async (id) => ({ data: (await portal.enrollments(id)).data.items }),
   []
@@ -42,13 +45,19 @@ const actionBusy = ref(false),
   grantErrors = ref<Record<string, string>>({})
 const users = useResource<Member[]>(() => admin.listUsers(filter.value || undefined), [])
 const { data, error, loading } = users
-const grants = useResource<{ ownerId: number; device_ids: string[] } | null, [number]>(
-  async (id: number) => {
-    const response = await admin.userDevices(id)
-    return { data: { ...response.data, ownerId: id } }
-  },
-  null
+const resumeAttempt = computed(
+  () =>
+    enrollments.data.value.find(
+      (item) => item.device_id === enrollmentDevice.value && item.status === 'activating'
+    )?.resume_attempt || undefined
 )
+const grants = useResource<
+  { ownerId: number; device_ids: string[]; has_locked_binding: boolean } | null,
+  [number]
+>(async (id: number) => {
+  const response = await admin.userDevices(id)
+  return { data: { ...response.data, ownerId: id } }
+}, null)
 const grantIds = computed(() =>
   grants.data.value?.ownerId === selected.value?.id ? grants.data.value?.device_ids || [] : []
 )
@@ -67,10 +76,12 @@ async function select(user: Member) {
   ownerConfirmed.value = false
   success.value = ''
   grantErrors.value = {}
-  enrollmentDevice.value =
-    devices.value.find((d) => d.device_id === route.query.device_id)?.device_id ||
-    devices.value[0]?.device_id ||
-    ''
+  const requested = user.id === Number(route.query.user_id) && route.query.device_id
+  enrollmentDevice.value = requested
+    ? devices.value.find((d) => d.device_id === requested)?.device_id || ''
+    : devices.value.length === 1
+      ? devices.value[0].device_id
+      : ''
   enrollmentError.value = ''
   enrollments.data.value = []
   await Promise.all([grants.load(user.id), enrollments.load(user.id)])
@@ -80,6 +91,22 @@ function openImport(user: Member) {
   enrollmentError.value = ''
   ownerConfirmed.value = false
   templateName.value = user.username
+}
+async function decline(item: Enrollment) {
+  if (enrollmentBusy.value || selected.value?.id !== item.user_id) return
+  enrollmentBusy.value = true
+  enrollmentError.value = ''
+  success.value = ''
+  try {
+    await portal.declineEnrollment(item)
+    if (selected.value?.id === item.user_id) success.value = '已退回登记申请'
+  } catch (failure) {
+    if (selected.value?.id === item.user_id)
+      enrollmentError.value = errorMessage(failure, '请重新核对登记申请')
+  } finally {
+    if (selected.value?.id === item.user_id) await enrollments.load(item.user_id)
+    enrollmentBusy.value = false
+  }
 }
 async function startEnrollment(importExisting = false) {
   const user = selected.value
@@ -91,9 +118,9 @@ async function startEnrollment(importExisting = false) {
     if (importExisting) {
       if (!ownerConfirmed.value || !templateName.value.trim()) return
       await portal.importEnrollment(user.id, enrollmentDevice.value, templateName.value.trim())
-    } else await portal.enroll(user.id, enrollmentDevice.value)
+    } else await portal.enroll(user.id, enrollmentDevice.value, resumeAttempt.value)
     if (selected.value?.id === user.id) {
-      success.value = importExisting ? '已关联现有人脸模板' : '现场采集请求已处理'
+      success.value = importExisting ? '已关联现有人脸模板' : '人脸登记已完成'
       ownerConfirmed.value = false
       importOpen.value = false
     }
@@ -149,11 +176,14 @@ async function perform() {
     actionBusy.value = false
   }
 }
-onMounted(async () => {
+async function refreshUsers() {
+  const targetId = selected.value?.id ?? Number(route.query.user_id)
+  selected.value = null
   await Promise.all([users.load(), deviceList.load()])
-  const target = data.value.find((member) => member.id === Number(route.query.user_id))
+  const target = data.value.find((member) => member.id === targetId)
   if (target) await select(target)
-})
+}
+onMounted(refreshUsers)
 function changeFilter() {
   selected.value = null
   users.load()
@@ -161,7 +191,9 @@ function changeFilter() {
 </script>
 <template>
   <PageHeading title="住户与权限">
-    <button class="button" :disabled="loading" @click="users.load">刷新用户</button>
+    <button class="button" :disabled="loading || enrollmentBusy" @click="refreshUsers">
+      刷新用户
+    </button>
   </PageHeading>
   <div class="stack">
     <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
@@ -264,14 +296,18 @@ function changeFilter() {
               <InlineNotice v-if="enrollmentError || enrollments.error.value" tone="danger">
                 {{ enrollmentError || enrollments.error.value }}
               </InlineNotice>
-              <p
-                v-for="item in enrollments.data.value"
-                :key="item.device_id || 'request'"
-                class="subtext"
-              >
+              <p v-for="item in enrollments.data.value" :key="item.device_id ?? ''" class="subtext">
                 {{ item.display_name || item.device_id || '待分配门' }} ·
                 {{ enrollmentLabel(item.status) }}
                 <template v-if="item.enrolled">· 已有人脸模板</template>
+                <button
+                  v-if="item.request_ref"
+                  class="table-action"
+                  :disabled="enrollmentBusy"
+                  @click="decline(item)"
+                >
+                  退回申请
+                </button>
               </p>
               <form class="form-section" @submit.prevent="startEnrollment()">
                 <div class="field">
@@ -288,17 +324,37 @@ function changeFilter() {
                     </option>
                   </select>
                 </div>
-                <p class="subtext">请核对本人身份，并让该住户正对所选设备。</p>
+                <p v-if="resumeAttempt" class="subtext">已取得采集样本，请核对设备上的激活结果。</p>
+                <p v-else class="subtext">请核对本人身份，并让该住户正对所选设备。</p>
                 <button
                   class="button button--primary"
-                  :disabled="!enrollmentDevice || enrollmentBusy"
+                  :disabled="
+                    !enrollmentDevice ||
+                    enrollmentBusy ||
+                    enrollments.loading.value ||
+                    !!enrollments.error.value
+                  "
                 >
-                  {{ enrollmentBusy ? '正在采集…' : '确认身份并开始采集' }}
+                  {{
+                    resumeAttempt
+                      ? enrollmentBusy
+                        ? '正在确认…'
+                        : '重新确认激活'
+                      : enrollmentBusy
+                        ? '正在采集…'
+                        : '确认身份并开始采集'
+                  }}
                 </button>
               </form>
               <button
                 class="table-action"
-                :disabled="!enrollmentDevice || enrollmentBusy"
+                :disabled="
+                  !enrollmentDevice ||
+                  enrollmentBusy ||
+                  !!resumeAttempt ||
+                  enrollments.loading.value ||
+                  !!enrollments.error.value
+                "
                 @click="openImport(selected)"
               >
                 关联设备已有模板
@@ -320,7 +376,15 @@ function changeFilter() {
                 <div class="device-grant-row">
                   <div>
                     <p class="mono">{{ id }}</p>
-                    <p class="subtext">{{ grantIds.includes(id) ? '已授权' : '未授权' }}</p>
+                    <p class="subtext">
+                      {{
+                        disabledIds.has(id)
+                          ? '设备未启用 · 保留授权'
+                          : grantIds.includes(id)
+                            ? '已授权'
+                            : '未授权'
+                      }}
+                    </p>
                   </div>
                   <button
                     class="button button--small"
@@ -338,7 +402,11 @@ function changeFilter() {
               </div>
             </template>
             <button
-              v-if="selected.status !== 'pending'"
+              v-if="
+                selected.status === 'approved' &&
+                grants.data.value?.ownerId === selected.id &&
+                grants.data.value.has_locked_binding
+              "
               class="button"
               @click="ask('unlock', selected)"
             >
@@ -372,7 +440,7 @@ function changeFilter() {
         <input
           id="template-name"
           v-model="templateName"
-          maxlength="80"
+          maxlength="160"
           required
           @input="ownerConfirmed = false"
         />

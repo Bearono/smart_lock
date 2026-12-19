@@ -14,7 +14,7 @@ from app.door_commands import acknowledge, enqueue, refresh, current as current_
 from app.models import DoorCommand
 from app.security_store import load_session
 from smartlock_protocol.v2 import SecureResponse
-from app.validation import text_field
+from app.validation import pagination, text_field
 
 lock_bp = Blueprint("lock", __name__)
 
@@ -52,7 +52,7 @@ def verify_unlock_token():
     if unlock_token.is_used:
         return jsonify({"msg": "Unlock token already used"}), 401
     if unlock_token.expires_at < datetime.now():
-        return jsonify({"msg": "Unlock token expired"}), 401
+        return jsonify(msg="Unlock token expired", code="UNLOCK_TOKEN_EXPIRED"), 401
     if not unlock_token.device_id or unlock_token.device_id != device_id:
         return jsonify(msg="Unlock token is not valid for this device"), 403
     user = db.session.get(User, unlock_token.user_id)
@@ -76,6 +76,7 @@ def verify_unlock_token():
     # Consume and update desired state in one transaction. Exactly one request wins.
     claimed = UnlockToken.query.filter(
         UnlockToken.id == unlock_token.id,
+        UnlockToken.token == token,
         UnlockToken.is_used.is_(False),
         UnlockToken.expires_at > datetime.now(),
         UnlockToken.device_id == device_id,
@@ -153,6 +154,7 @@ def acknowledge_command():
         data.get("reported_status"),
         data.get("failure_reason"),
         data.get("execution_mode", "UNKNOWN"),
+        data.get("executed_at"),
     )
     db.session.commit()
     return jsonify(msg=result.message), result.status_code
@@ -178,6 +180,10 @@ def command_status(command_id):
         simulation_confirmed=status == "executed" and command.execution_mode == "SIMULATED",
         expires_at=command.expires_at,
         failure_reason=command.failure_reason,
+        receipt_status=command.receipt_status,
+        reported_status=command.reported_status,
+        executed_at=command.executed_at,
+        acknowledged_at=command.acknowledged_at,
     ), 200
 
 
@@ -204,23 +210,23 @@ def capability_command_status():
         hardware_confirmed=status == "executed" and command.execution_mode == "PHYSICAL",
         simulation_confirmed=status == "executed" and command.execution_mode == "SIMULATED",
         failure_reason=command.failure_reason,
+        receipt_status=command.receipt_status,
+        reported_status=command.reported_status,
+        executed_at=command.executed_at,
+        acknowledged_at=command.acknowledged_at,
     ), 200
 
 
 @lock_bp.route("/history", methods=["GET"])
 @admin_required
 def get_history():
-    page = max(1, request.args.get("page", 1, type=int))
-    per_page = min(100, max(1, request.args.get("per_page", 10, type=int)))
+    page, per_page = pagination(request.args)
 
     query = AccessLog.query
-    user = current_user()
     device_id = request.args.get("device_id")
     if device_id:
         require_device(device_id)
         query = query.filter_by(device_id=device_id)
-    if user.role != "admin":
-        query = query.filter_by(username=user.username)
     logs_pagination = query.order_by(AccessLog.id.desc()).paginate(
         page=page,
         per_page=per_page,

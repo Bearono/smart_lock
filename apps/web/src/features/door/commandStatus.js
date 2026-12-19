@@ -1,5 +1,8 @@
+import { historicalReceipt } from '../../shared/lib/presentation.js'
+
 export const commandLabels = Object.freeze({
   pending: '命令已提交，正在等待设备执行确认',
+  unconfirmed: '执行结果未确认，请核查设备记录',
   executed: '设备已确认本次命令执行',
   failed: '设备报告执行失败',
   expired: '命令已过期，未取得执行确认',
@@ -23,8 +26,10 @@ export function normalizeCommandStatus(data) {
   return status
 }
 
-export function commandFailureMessage(data) {
-  if (data?.status !== 'failed') return ''
+export function commandDetail(data) {
+  const history = historicalReceipt(data)
+  if (history) return history
+  if (!['failed', 'unconfirmed'].includes(data?.status)) return ''
   const messages = {
     ACTUATOR_UNAVAILABLE:
       '本次操作已获授权，设备尚未接入锁具，无法执行实体开锁。请连接锁具驱动与状态反馈后再试。',

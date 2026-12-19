@@ -20,7 +20,12 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def verify(output, backend_image="smart-lock-backend:local", web_image="smart-lock-web:local"):
+def verify(
+    output,
+    backend_image="smart-lock-backend:local",
+    web_image="smart-lock-web:local",
+    verification=None,
+):
     output.mkdir(parents=True, exist_ok=True)
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -30,8 +35,10 @@ def verify(output, backend_image="smart-lock-backend:local", web_image="smart-lo
         "checks": [],
     }
     project = "smart-lock-review-" + secrets.token_hex(4)
-    with tempfile.TemporaryDirectory(prefix="tls-review-", dir=ROOT / "releases") as directory:
+    with tempfile.TemporaryDirectory(prefix="tls-review-", dir=output) as directory:
         temporary = Path(directory)
+        if verification is None:
+            (temporary / "evidence/public").mkdir(parents=True)
         for name in ("app_key", "jwt_key"):
             path = temporary / name
             path.write_text(secrets.token_hex(32), encoding="ascii")
@@ -63,9 +70,14 @@ def verify(output, backend_image="smart-lock-backend:local", web_image="smart-lo
         env = dict(
             os.environ,
             COMPOSE_PROFILES="",
-            SMART_LOCK_WEB_PORT="18080",
-            SMART_LOCK_TLS_PORT="18444",
+            SMART_LOCK_WEB_PORT="0",
+            SMART_LOCK_TLS_PORT="0",
             SMART_LOCK_TLS_BIND_IP="127.0.0.1",
+            SMART_LOCK_VERIFICATION_DIR=str((verification or temporary / "evidence").resolve()),
+            SMTP_SERVER="",
+            SENDER_EMAIL="",
+            SENDER_PASSWORD="",
+            RECEIVER_EMAIL="",
         )
 
         def compose(*args, source=None, private=False):
@@ -120,7 +132,16 @@ with app.app_context():
             session = requests.Session()
             session.trust_env = False
             session.verify = str(ROOT / "deploy/tls/ca.crt")
-            base = "https://localhost:18444"
+
+            def published_port(container_port):
+                binding = compose("port", "web", str(container_port)).strip()
+                host, port = binding.rsplit(":", 1)
+                if host != "127.0.0.1" or not 0 < int(port) < 65536:
+                    raise RuntimeError("Test ports must be assigned on loopback")
+                return port
+
+            base = "https://localhost:" + published_port(8443)
+            preview_url = "http://127.0.0.1:" + published_port(8080)
 
             def get(path):
                 return session.get(base + path, timeout=15)
@@ -130,7 +151,7 @@ with app.app_context():
 
             response = get("/")
             check("trusted TLS certificate and frontend response", response.status_code == 200)
-            preview = session.get("http://127.0.0.1:18080/", timeout=15)
+            preview = session.get(preview_url + "/", timeout=15)
             check(
                 "HTTP preview and HTTPS serve the same frontend",
                 preview.status_code == 200 and preview.content == response.content,
@@ -209,6 +230,18 @@ with app.app_context():
                 "authenticated session restored",
                 get("/api/account/session").json().get("username") == "tls_review",
             )
+            evidence = get("/api/admin/security/evidence").json()
+            if verification:
+                check(
+                    "mounted acceptance matches the running image",
+                    evidence["verification_status"] == "passed"
+                    and evidence["verification"]["passed"],
+                )
+            else:
+                check(
+                    "a fresh deployment reports missing evidence",
+                    evidence["verification_status"] == "missing",
+                )
             check("missing CSRF rejected", post("/api/logout", {}).status_code == 401)
             check(
                 "incorrect CSRF rejected",
@@ -250,5 +283,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=ROOT / "releases/verification")
     parser.add_argument("--backend-image", default="smart-lock-backend:local")
     parser.add_argument("--web-image", default="smart-lock-web:local")
+    parser.add_argument(
+        "--verification", type=Path, help="Check the matching public evidence mount"
+    )
     args = parser.parse_args()
-    verify(args.output.resolve(), args.backend_image, args.web_image)
+    verify(args.output.resolve(), args.backend_image, args.web_image, args.verification)

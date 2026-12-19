@@ -1,6 +1,7 @@
 """Manage the workstation API, web gateway and ARM64 lock simulator together."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 
@@ -35,6 +36,10 @@ def start(build):
             + ", ".join(missing)
             + ". See deploy/README.md for first installation or restore your existing keys."
         )
+
+    # Create the read-only bind source as the operator, before the daemon can own it.
+    evidence = os.environ.get("SMART_LOCK_VERIFICATION_DIR") or "releases/verification"
+    (ROOT / evidence / "public").mkdir(parents=True, exist_ok=True)
 
     # Older releases published 8443 from a standalone, stateless TLS proxy.
     legacy = output(

@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 import sys
 import unittest
@@ -20,6 +21,10 @@ class WorkstationStackTests(unittest.TestCase):
         self.notifications = ""
         self.legacy = ""
         self.commands = []
+        self.enterContext(
+            patch.object(stack, "ROOT", Path(self.enterContext(TemporaryDirectory())))
+        )
+        self.enterContext(patch.dict("os.environ", {"SMART_LOCK_VERIFICATION_DIR": "verification"}))
         self.enterContext(patch.object(stack, "REQUIRED_FILES", ()))
         self.enterContext(patch.object(stack, "output", side_effect=self.docker_output))
         self.launch = self.enterContext(

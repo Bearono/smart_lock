@@ -211,7 +211,7 @@ class SecurityHardeningTests(unittest.TestCase):
 
     def test_media_migration_preserves_bytes_and_is_idempotent(self):
         from app.models import MediaAsset
-        from app.media_storage import migrate_media, unprotect, MAGIC
+        from app.media_storage import migrate_media, clean_legacy_files, unprotect, MAGIC
 
         with self.app.app_context():
             root = Path(self.app.config["UPLOAD_FOLDER"])
@@ -222,11 +222,48 @@ class SecurityHardeningTests(unittest.TestCase):
             db.session.add(MediaAsset(filename=path.name, device_id="door_a"))
             db.session.commit()
             migrate_media()
-            first = path.read_bytes()
+            db.session.rollback()
+            self.assertEqual(path.read_bytes(), raw)
+            migrate_media()
+            db.session.commit()
+            first = db.session.get(MediaAsset, path.name).encrypted_content
             self.assertTrue(first.startswith(MAGIC))
             self.assertEqual(unprotect(first, path.name, "door_a"), raw)
+            orphan = root / ("b" * 32 + ".jpg")
+            orphan.write_bytes(b"abandoned")
+            clean_legacy_files()
+            self.assertFalse(path.exists())
+            self.assertTrue(orphan.exists())
+            import os
+            from app.maintenance import prune_media
+
+            os.utime(orphan, (1, 1))
+            self.assertEqual(prune_media(1), 1)
+            self.assertTrue(orphan.exists())
+            self.assertEqual(prune_media(1, apply=True), 1)
+            self.assertFalse(orphan.exists())
             migrate_media()
-            self.assertEqual(path.read_bytes(), first)
+            self.assertEqual(db.session.get(MediaAsset, path.name).encrypted_content, first)
+
+    def test_upload_rollback_leaves_neither_object_nor_file(self):
+        import base64
+        from io import BytesIO
+        from PIL import Image
+        from app.models import MediaAsset
+        from app.media_ingest import save_snapshot_image
+
+        with self.app.app_context():
+            data = BytesIO()
+            Image.new("RGB", (1, 1)).save(data, format="PNG")
+            saved = save_snapshot_image(
+                base64.b64encode(data.getvalue()).decode(), device_id="door_a"
+            )
+            filename = saved.rsplit("/", 1)[1]
+            db.session.flush()
+            self.assertTrue(db.session.get(MediaAsset, filename).encrypted_content)
+            db.session.rollback()
+            self.assertIsNone(db.session.get(MediaAsset, filename))
+            self.assertFalse((Path(self.app.config["UPLOAD_FOLDER"]) / filename).exists())
 
     def test_smtp_explicitly_verifies_server_certificate_and_hostname(self):
         import ssl

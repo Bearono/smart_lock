@@ -24,8 +24,10 @@ LEASE_SECONDS = 120
 def queue_alarm(alarm):
     db.session.flush()
     enabled = all(
-        current_app.config.get(name)
-        for name in ("SMTP_SERVER", "SENDER_EMAIL", "SENDER_PASSWORD", "RECEIVER_EMAIL")
+        current_app.config.get(name) for name in ("SMTP_SERVER", "SENDER_EMAIL", "RECEIVER_EMAIL")
+    ) and bool(
+        current_app.config.get("MAIL_CREDENTIAL_CONFIGURED")
+        or current_app.config.get("SENDER_PASSWORD")
     )
     db.session.add(AlarmDelivery(alarm_id=alarm.id, status="pending" if enabled else "disabled"))
 

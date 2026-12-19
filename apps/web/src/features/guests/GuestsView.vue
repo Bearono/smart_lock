@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { GuestPass, GuestCreation } from '../../shared/api/records'
-import { ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted } from 'vue'
 import { mfa } from '../../shared/api/index.ts'
 import { useResource } from '../../shared/lib/useResource.ts'
 import { device } from '../../shared/api'
@@ -16,7 +16,7 @@ const deviceList = useResource<Device[]>(
   async () => ({ data: (await device.getStatus()).data as Device[] }),
   []
 )
-const eligibleDevices = deviceList.data
+const eligibleDevices = computed(() => deviceList.data.value.filter((door) => door.enabled))
 const resource = useResource<GuestPass[]>(mfa.listGuest, [])
 const { data, loading, error } = resource
 const form = reactive({ name: '', deviceId: '', hours: 24, uses: 1 })
@@ -174,7 +174,7 @@ function askRevoke(pass: GuestPass) {
           凭证已创建。请现在复制，关闭后无法再次查看完整凭证。
         </InlineNotice>
         <div class="secret-code mono">{{ result.pass_code }}</div>
-        <p class="subtext">有效期至 {{ serverTime(result.valid_until) }} · 服务器时间</p>
+        <p class="subtext">有效期至 {{ serverTime(result.valid_until) }}</p>
         <button class="button button--primary" @click="copy">
           <AppIcon name="copy" :size="17" />
           {{ copied ? '已复制' : '复制凭证' }}

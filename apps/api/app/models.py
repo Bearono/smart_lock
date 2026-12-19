@@ -2,6 +2,7 @@ from app.time_contract import timestamp as serialize_time
 from app.extensions import db
 from datetime import datetime, timedelta
 from app.credential_storage import EncryptedCredential
+from sqlalchemy.dialects.mysql import LONGBLOB
 
 
 class DeviceProvisioning(db.Model):
@@ -45,6 +46,9 @@ class FaceEnrollmentRequest(db.Model):
 
 
 class MediaAsset(db.Model):
+    encrypted_content = db.deferred(
+        db.Column(db.LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"))
+    )
     __tablename__ = "media_assets"
     filename = db.Column(db.String(80), primary_key=True)
     device_id = db.Column(db.String(50), nullable=False, index=True)
@@ -92,6 +96,9 @@ class DoorCommand(db.Model):
     created_at = db.Column(db.Float, nullable=False)
     expires_at = db.Column(db.Float, nullable=False, index=True)
     acknowledged_at = db.Column(db.Float)
+    executed_at = db.Column(db.Float)
+    receipt_status = db.Column(db.String(20))
+    reported_status = db.Column(db.String(20))
     failure_reason = db.Column(db.String(40))
     execution_mode = db.Column(db.String(20), nullable=False, default="UNKNOWN")
     guest_pass_id = db.Column(db.Integer, db.ForeignKey("guest_passes.id"))
@@ -191,15 +198,17 @@ class AccessLog(db.Model):
     __tablename__ = "access_logs"
     id = db.Column(db.Integer, primary_key=True)
     timestamp = db.Column(db.DateTime, default=datetime.now)
-    action = db.Column(db.String(100))
+    action = db.Column(db.String(160))
     username = db.Column(db.String(80))
-    device_id = db.Column(db.String(50))
+    device_id = db.Column(db.String(50), index=True)
     command_id = db.Column(db.String(32))
 
 
 # 4. 报警日志表
 class AlarmLog(db.Model):
+    device_id = db.Column(db.String(50))
     __tablename__ = "alarm_logs"
+    __table_args__ = (db.Index("ix_alarm_door_type_time", "device_id", "alarm_type", "timestamp"),)
     id = db.Column(db.Integer, primary_key=True)
     timestamp = db.Column(db.DateTime, default=datetime.now)
     alarm_type = db.Column(db.String(50), nullable=False)
@@ -215,6 +224,7 @@ class AlarmLog(db.Model):
             "time": serialize_time(self.timestamp),
             "type": self.alarm_type,
             "alarm_type": self.alarm_type,
+            "device_id": self.device_id,
             "message": self.message,
             "snapshot": self.snapshot_path,
             "snapshot_path": self.snapshot_path,
@@ -267,10 +277,12 @@ class AuthSession(db.Model):
 # 7. 开门令牌表
 class UnlockToken(db.Model):
     __tablename__ = "unlock_tokens"
+    __table_args__ = (db.Index("uq_unlock_guest_exchange", "guest_exchange_id", unique=True),)
     id = db.Column(db.Integer, primary_key=True)
     token = db.Column(db.String(128), unique=True, nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     request_id = db.Column(db.String(64), nullable=False)
+    guest_exchange_id = db.Column(db.String(64))
     device_id = db.Column(db.String(50))
     is_used = db.Column(db.Boolean, default=False)
     command_id = db.Column(db.String(32), db.ForeignKey("door_commands.id"))

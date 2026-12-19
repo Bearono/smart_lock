@@ -2,6 +2,7 @@ from app.routes.admin import admin_required
 from flask import Blueprint, jsonify, request
 
 from app.models import FaceRecognitionLog
+from app.validation import pagination
 
 
 face_bp = Blueprint("face", __name__)
@@ -10,8 +11,7 @@ face_bp = Blueprint("face", __name__)
 @face_bp.route("/logs", methods=["GET"])
 @admin_required
 def get_face_logs():
-    page = max(1, request.args.get("page", 1, type=int))
-    per_page = min(100, max(1, request.args.get("per_page", 10, type=int)))
+    page, per_page = pagination(request.args)
     passed = request.args.get("passed")
     device_id = request.args.get("device_id")
 

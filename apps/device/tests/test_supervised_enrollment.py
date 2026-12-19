@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from flask import Flask
 import numpy as np
@@ -63,3 +63,29 @@ class SupervisedEnrollmentTests(unittest.TestCase):
         with patch("enrollment.capture_candidate", side_effect=ValueError("multiple faces")):
             self.assertEqual(self.command("prepare").status_code, 422)
         self.assertEqual(self.target.read_bytes(), old)
+
+    def test_inference_finishing_after_capture_budget_never_stages_a_template(self):
+        # Three valid samples; the final inference finishes after the request's time budget.
+        camera = Mock()
+        frames = [
+            SimpleNamespace(sequence=n, image=np.full((16, 16, 3), n, dtype=np.uint8))
+            for n in range(1, 4)
+        ]
+        app = Flask("slow_enrollment")
+        sender = SimpleNamespace(device_password=self.key)
+        register_command_guard(app, sender)
+        active = register_enrollment(app, camera, Lock(), sender)
+        self.client = app.test_client()
+        detector = Mock()
+        detector.detect.return_value = [object()]
+        with (
+            patch.object(camera, "latest", return_value=None),
+            patch.object(camera, "next_after", side_effect=frames),
+            patch("enrollment.time", monotonic=Mock(side_effect=[0, 0, 1, 2, 25])),
+            patch("recognize._get_detector", return_value=detector),
+            patch("anti_spoof.score_frame", return_value=0.99),
+            patch("face_detector.compute_embeddings", return_value=[{"embedding": np.ones(128)}]),
+        ):
+            self.assertEqual(self.command("prepare").status_code, 422)
+        self.assertFalse(active())
+        self.assertFalse(self.target.exists())

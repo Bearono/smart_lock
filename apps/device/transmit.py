@@ -39,26 +39,28 @@ class NetworkTransmitter:
         self.ca_bundle = os.getenv("SMART_LOCK_CA_BUNDLE") or True
         self._session_lock = RLock()
 
+    def _post(self, endpoint, body):
+        response = requests.post(
+            self.remote_url + endpoint,
+            json=body,
+            timeout=10,
+            verify=self.ca_bundle,
+            allow_redirects=False,
+        )
+        if 300 <= response.status_code < 400:
+            raise ValueError("Unexpected redirect from device backend")
+        return response
+
     def _ensure_secure_session(self):
         if self.security_session and self.security_session.expires_at > time.time() + 10:
             return self.security_session
 
         client = Spake2Client(self.device_id, self.device_password)
         state, start_msg = client.begin()
-        response = requests.post(
-            f"{self.remote_url}/api/security/spake2/start",
-            json=start_msg,
-            timeout=10,
-            verify=self.ca_bundle,
-        )
+        response = self._post("/api/security/spake2/start", start_msg)
         response.raise_for_status()
         session = client.finish(state, response.json())
-        confirmation = requests.post(
-            f"{self.remote_url}/api/security/spake2/confirm",
-            json=client.confirmation(session),
-            timeout=10,
-            verify=self.ca_bundle,
-        )
+        confirmation = self._post("/api/security/spake2/confirm", client.confirmation(session))
         confirmation.raise_for_status()
         client.confirm(session, confirmation.json())
         self.security_session = session
@@ -71,9 +73,7 @@ class NetworkTransmitter:
             packet = SecureEnvelope.seal(
                 session, data_dict, endpoint=endpoint, unlock_token=unlock_token
             )
-            response = requests.post(
-                f"{self.remote_url}{endpoint}", json=packet, timeout=10, verify=self.ca_bundle
-            )
+            response = self._post(endpoint, packet)
             try:
                 payload = response.json()
             except ValueError:
@@ -165,6 +165,7 @@ class NetworkTransmitter:
         reported_status=None,
         failure_reason=None,
         execution_mode="UNKNOWN",
+        executed_at=None,
     ):
         return self._send_secure(
             "/api/lock/ack",
@@ -174,6 +175,7 @@ class NetworkTransmitter:
                 status=status,
                 reported_status=reported_status,
                 failure_reason=failure_reason,
+                executed_at=executed_at,
                 execution_mode=execution_mode,
             ),
         )

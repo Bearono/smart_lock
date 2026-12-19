@@ -17,6 +17,15 @@ import model_manifest
 
 
 class EnrollmentTests(unittest.TestCase):
+    def test_roundoff_cannot_push_identical_embeddings_out_of_range(self):
+        from recognize import cosine_similarity
+
+        rng = np.random.default_rng(42)
+        for _ in range(100):
+            vector = rng.normal(size=128).astype(np.float32)
+            self.assertLessEqual(cosine_similarity(vector, vector), 1.0)
+            self.assertGreaterEqual(cosine_similarity(vector, -vector), -1.0)
+
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.directory = Path(self.tmp.name)
@@ -41,7 +50,7 @@ class EnrollmentTests(unittest.TestCase):
         ):
             with self.subTest(shape=str(np.asarray(vector).shape)), self.assertRaises(ValueError):
                 store.install_template("alice", vector, self.directory)
-        for name in ("../alice", "a/b", "a\\b", ".", "", "a\x00b"):
+        for name in ("../alice", "a/b", "a\\b", ".", "", "a\x00b", "😀" * 61):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 store.install_template(name, self.vector, self.directory)
         self.assertFalse(list(self.directory.iterdir()))

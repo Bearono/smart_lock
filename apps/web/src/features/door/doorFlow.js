@@ -9,7 +9,7 @@ export async function consumeDoorToken(credential, consume, queryOutcome) {
   } catch (error) {
     // A lost response is ambiguous. Recover the original receipt without issuing
     // a second command or consuming another guest allowance.
-    if (queryOutcome) {
+    if (queryOutcome && error.response?.status !== 429) {
       try {
         const outcome = await queryOutcome(credential.unlock_token, credential.device_id)
         if (outcome.data?.id)

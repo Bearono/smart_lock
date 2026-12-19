@@ -17,7 +17,9 @@ const route = useRoute(),
   full = ref(false),
   fullError = ref('')
 const devices = useResource<Device[]>(
-  async () => ({ data: (await device.getStatus()).data as Device[] }),
+  async () => ({
+    data: ((await device.getStatus()).data as Device[]).filter((door) => door.enabled)
+  }),
   []
 )
 const visible = ref(!document.hidden),
@@ -34,6 +36,8 @@ const stages: Record<string, string> = {
   authorized: '通行已授权',
   denied: '通行未获准',
   enrolling: '现场登记中',
+  diagnostic: '相机联调 · 自动通行已暂停',
+  awaiting_departure: '请离开画面一秒后重新入镜',
   unavailable: '设备不可用',
   offline: '设备离线'
 }
@@ -149,10 +153,16 @@ watch([selected, visible], ([id, active], _, cleanup) => {
 onMounted(async () => {
   document.addEventListener('visibilitychange', visibility)
   document.addEventListener('fullscreenchange', fsChanged)
-  const list = await devices.load()
-  selected.value =
-    list?.find((d) => d.device_id === route.query.device)?.device_id || list?.[0]?.device_id || ''
+  await refreshDevices()
 })
+async function refreshDevices() {
+  const list = await devices.load()
+  if (!list) return
+  const requested = selected.value || route.query.device
+  selected.value =
+    list.find((door) => door.device_id === requested)?.device_id ||
+    (requested ? '' : list[0]?.device_id || '')
+}
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
   document.removeEventListener('fullscreenchange', fsChanged)
@@ -163,7 +173,16 @@ onBeforeUnmount(() => {
     <header class="page-heading">
       <h1>门口实况</h1>
       <div class="heading-actions">
+        <button
+          v-if="!selected || devices.error.value"
+          class="button"
+          :disabled="devices.loading.value"
+          @click="refreshDevices"
+        >
+          刷新设备
+        </button>
         <select v-if="devices.data.value.length" v-model="selected" aria-label="查看设备">
+          <option v-if="!selected" disabled value="">请选择设备</option>
           <option v-for="item in devices.data.value" :key="item.device_id" :value="item.device_id">
             {{ item.display_name || item.device_id }}
           </option>
@@ -176,7 +195,7 @@ onBeforeUnmount(() => {
     </InlineNotice>
     <EmptyState
       v-if="!devices.loading.value && !devices.error.value && !selected"
-      title="暂无可查看的设备"
+      :title="devices.data.value.length ? '指定设备不可用，请选择其他设备' : '暂无可查看的设备'"
       icon="camera"
     />
     <template v-if="selected">

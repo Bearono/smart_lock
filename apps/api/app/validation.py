@@ -3,6 +3,15 @@
 from werkzeug.exceptions import BadRequest
 
 
+def pagination(args, *, size_key="per_page", default=10):
+    page = max(1, args.get("page", 1, type=int))
+    size = min(100, max(1, args.get(size_key, default, type=int)))
+    # SQLite binds OFFSET as a signed 64-bit integer.
+    if (page - 1) * size > 2**63 - 1:
+        raise BadRequest("Page number out of range")
+    return page, size
+
+
 def text_field(data, name, *, maximum=128, required=True):
     value = data.get(name)
     if value is None and not required:
@@ -20,8 +29,15 @@ def totp_code(data, name="code"):
 
 
 def validate_password(value):
-    if not isinstance(value, str) or len(value) < 12 or len(value.encode("utf-8")) > 72:
-        raise BadRequest("Password must contain at least 12 characters and at most 72 bytes")
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) < 12
+        or len(value.encode("utf-8")) > 72
+    ):
+        raise BadRequest(
+            "A non-blank password of at least 12 characters and at most 72 bytes is required"
+        )
     return value
 
 
@@ -30,12 +46,11 @@ def validate_username(value):
         not isinstance(value, str)
         or not value
         or len(value) > 80
+        or len(f"template_{value}.npy".encode("utf-8")) > 255
         or value != value.strip()
         or value.endswith(".")
         or value in (".", "..")
         or any(ord(c) < 32 or c in '/\\:*?"<>|' for c in value)
     ):
-        raise BadRequest(
-            "Username must contain 1-80 characters without surrounding whitespace, path or control characters"
-        )
+        raise BadRequest("Invalid username or template name")
     return value

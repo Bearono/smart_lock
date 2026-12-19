@@ -1,6 +1,6 @@
 """Isolated regression suite: real Flask routes, SQLite transactions and SPAKE2 envelopes.
 
-Run from smart_lock: python -m unittest discover -s tests -p 'test_*.py' -v
+Run from smart_lock: python -m unittest discover -s apps/api/tests -p 'test_*.py' -v
 No live devices, existing databases, or SMTP calls are used.
 """
 
@@ -107,6 +107,59 @@ class AuthFlowTests(unittest.TestCase):
         return (client or self.client).post(
             path, json=body, headers=self.headers if authenticated else {}
         )
+
+    def test_invalid_unicode_and_out_of_range_offsets_return_client_errors(self):
+        invalid_name = {"username": "😀" * 61, "password": "a-test-password"}
+        self.assertEqual(self.client.post("/api/register", json=invalid_name).status_code, 400)
+        for name in ("username", "password"):
+            data = dict(username="resident", password="test-password-long")
+            data[name] += "\ud800"
+            for path in ("/api/register", "/api/login/pre"):
+                with self.subTest(path=path, field=name):
+                    self.assertEqual(self.client.post(path, json=data).status_code, 400)
+        for route in ("alarms", "lock/history", "face/logs", "admin/entries", "resident/entries"):
+            with self.subTest(route=route):
+                response = self.client.get(f"/api/{route}?page={2**64}", headers=self.headers)
+                self.assertEqual(response.status_code, 400)
+
+    def test_password_reset_during_legacy_hash_check_cannot_be_overwritten(self):
+        from sqlalchemy.orm import Session
+
+        def reset_while_verifying(*args):
+            with Session(db.engine) as other, other.begin():
+                account = other.get(User, self.uid)
+                account.password_hash = "replacement-hash"
+                account.auth_version += 1
+            return True
+
+        with patch("app.passwords.bcrypt.check_password_hash", side_effect=reset_while_verifying):
+            response = self.post(
+                "/api/login/pre", {"username": "alice", "password": "password"}, False
+            )
+        self.assertEqual(response.status_code, 401)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(User, self.uid).password_hash, "replacement-hash")
+
+    def test_alarms_page_through_equal_timestamps_without_losing_older_rows(self):
+        from app.models import AlarmLog
+
+        with self.app.app_context():
+            now = datetime.now()
+            db.session.add_all(AlarmLog(alarm_type="fixture", timestamp=now) for _ in range(101))
+            db.session.add(AlarmLog(alarm_type="handled", timestamp=now, status="resolved"))
+            db.session.commit()
+        url = "/api/alarms?status=pending&limit=100"
+        first = self.client.get(url, headers=self.headers)
+        last = self.client.get(url + "&page=2", headers=self.headers)
+        self.assertEqual(first.headers["X-Total-Count"], "101")
+        self.assertEqual([r["id"] for r in first.json + last.json], list(range(101, 0, -1)))
+        self.assertEqual(last.json[0]["email_status"], "untracked")
+
+    def test_optional_guest_name_handles_old_clients_that_send_blank_text(self):
+        response = self.post("/api/mfa/guest/create", {"device_id": "door_a", "guest_name": "  "})
+        self.assertEqual(response.status_code, 200)
+        with self.app.app_context():
+            self.assertIsNone(GuestPass.query.one().guest_name)
 
     def test_repeated_enrollment_has_one_pending_secret(self):
         with self.app.app_context():
@@ -267,6 +320,36 @@ class AuthFlowTests(unittest.TestCase):
         self.assertEqual(
             self.post("/api/lock/command-status", credential, False).json["status"], "revoked"
         )
+
+    def test_guest_exchange_survives_lost_response_expired_token_and_parallel_retries(self):
+        created = self.post("/api/mfa/guest/create", {"device_id": "door_a", "max_uses": 1})
+        verify = "/api/mfa/guest/verify"
+        request = {"pass_code": created.json["pass_code"], "exchange_id": "aa" * 16}
+        retries = self.concurrent(verify, request, False)
+        self.assertEqual([code for code, _ in retries], [200, 200])
+        original = retries[0][1]["unlock_token"]
+        self.assertEqual(original, retries[1][1]["unlock_token"])
+        self.assertEqual(
+            self.post(verify, {**request, "exchange_id": "bb" * 16}, False).status_code, 401
+        )
+        with self.app.app_context():
+            UnlockToken.query.filter_by(token=original).one().expires_at = (
+                datetime.now() - timedelta(seconds=1)
+            )
+            db.session.commit()
+        renewed = self.post(verify, request, False).json
+        self.assertNotEqual(renewed["unlock_token"], original)
+        self.assertEqual(
+            self.post("/api/lock/unlock-token/verify", retries[0][1], False).status_code, 401
+        )
+        command = self.post("/api/lock/unlock-token/verify", renewed, False).json["command_id"]
+        self.assertEqual(self.post(verify, request, False).json["command_id"], command)
+        with self.app.app_context():
+            self.assertEqual(GuestPass.query.one().used_count, 1)
+            self.assertEqual(UnlockToken.query.count(), 1)
+            pass_id = GuestPass.query.one().id
+        self.post(f"/api/mfa/guest/revoke/{pass_id}", {})
+        self.assertEqual(self.post(verify, request, False).status_code, 401)
 
     def test_command_capability_is_read_only_and_device_scoped(self):
         credential = self.issued()
