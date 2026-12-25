@@ -9,7 +9,7 @@ jobs:
     environment: android-release
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build with distribution identity
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -33,7 +33,7 @@ jobs:
           fi
           python apps/android/build_sdk.py --release --jdk "$JAVA_HOME_17_X64" --sdk "$ANDROID_HOME" \
             --keystore "$private_dir/signing.p12" --key-alias "$KEY_ALIAS" --endpoint "$ENDPOINT" "${ca_args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smartlock-android-release
           path: |
