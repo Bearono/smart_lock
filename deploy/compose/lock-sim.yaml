@@ -4,8 +4,8 @@ services:
     image: smart-lock-arm-simulator:local
     platform: linux/arm64
     build:
-      context: .
-      dockerfile: deploy/lock-sim.Dockerfile
+      context: ../..
+      dockerfile: deploy/docker/lock-sim.Dockerfile
     environment:
       SMART_LOCK_SIMULATION: 'true'
       SIMULATOR_SECRET_FILE: /run/secrets/simulator_key
@@ -13,9 +13,9 @@ services:
       DEVICE_STATE_DIR: /data
     secrets: [simulator_key]
     volumes:
-      - ./deploy/tls/server.crt:/run/tls/server.crt:ro
-      - ./deploy/tls/server.key:/run/tls/server.key:ro
-      - ./deploy/tls/ca.crt:/run/tls/ca.crt:ro
+      - ../tls/server.crt:/run/tls/server.crt:ro
+      - ../tls/server.key:/run/tls/server.key:ro
+      - ../tls/ca.crt:/run/tls/ca.crt:ro
       - lock_state:/data
     ports: ['127.0.0.1:19443:5444']
     mem_limit: 192m
@@ -37,4 +37,4 @@ services:
 volumes:
   lock_state:
 secrets:
-  simulator_key: {file: ./instance/lock-sim/simulator_key}
+  simulator_key: {file: ../../instance/lock-sim/simulator_key}

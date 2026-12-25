@@ -25,6 +25,8 @@ apps/device/cv/outputs/
 
 .DS_Store
 Thumbs.db
+compose.override.yaml
+compose.override.yml
 deploy/secrets/
 deploy/backups/
 .env

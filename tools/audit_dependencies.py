@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     "apps/api/requirements.lock",
     "apps/device/requirements.pi.txt",
-    "deploy/device.Dockerfile",
+    "deploy/docker/device.Dockerfile",
 )
 
 

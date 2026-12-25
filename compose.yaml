@@ -3,7 +3,7 @@ x-backend: &backend
   image: smart-lock-backend:local
   build:
     context: .
-    dockerfile: deploy/backend.Dockerfile
+    dockerfile: deploy/docker/backend.Dockerfile
   environment: &backend_environment
     SMART_LOCK_ENV: production
     SMART_LOCK_SERVER_TIMEZONE: UTC
@@ -61,7 +61,7 @@ services:
     image: smart-lock-web:local
     build:
       context: .
-      dockerfile: deploy/web.Dockerfile
+      dockerfile: deploy/docker/web.Dockerfile
     ports: ['127.0.0.1:${SMART_LOCK_WEB_PORT:-8080}:8080']
     depends_on:
       backend: {condition: service_healthy}

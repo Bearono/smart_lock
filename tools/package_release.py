@@ -12,54 +12,54 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    ".gitignore",
-    ".gitattributes",
-    ".editorconfig",
-    "workspace.toml",
-    "manage.py",
-    "requirements-dev.txt",
-    "pyproject.toml",
-    "README.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "compose.yaml",
-    "compose.device.yaml",
-    "compose.device.simulator.yaml",
-    "compose.tls.yaml",
     ".dockerignore",
-    "apps/api/config.py",
-    "apps/api/run.py",
-    "apps/api/requirements.txt",
-    "apps/api/requirements.lock",
-    "apps/web/package.json",
-    "apps/web/package-lock.json",
-    "apps/web/index.html",
-    "apps/web/vite.config.mjs",
-    "apps/web/eslint.config.mjs",
-    "apps/web/README.md",
-    "apps/web/tsconfig.json",
-    "apps/web/.prettierrc.json",
-    "apps/web/.prettierignore",
-    "apps/web/.gitignore",
-    "compose.device.tls.yaml",
-    "apps/device/requirements.pi.txt",
-    "packages/smartlock_protocol/pyproject.toml",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    "README.md",
+    "compose.yaml",
+    "manage.py",
+    "pyproject.toml",
+    "requirements-dev.txt",
+    "workspace.toml",
     "apps/android/.gitignore",
-    "apps/android/settings.gradle",
-    "apps/android/build.gradle",
-    "apps/android/gradle.properties",
-    "apps/android/version.properties",
-    "apps/android/app/build.gradle",
-    "apps/android/build_sdk.py",
-    "apps/android/test_jvm.py",
     "apps/android/README.md",
-    "compose.lock-sim.yaml",
-    "apps/lock_sim/requirements.txt",
+    "apps/android/app/build.gradle",
+    "apps/android/build.gradle",
+    "apps/android/build_sdk.py",
+    "apps/android/gradle.properties",
+    "apps/android/settings.gradle",
+    "apps/android/test_jvm.py",
+    "apps/android/version.properties",
     "apps/api/README.md",
+    "apps/api/config.py",
+    "apps/api/requirements.lock",
+    "apps/api/requirements.txt",
+    "apps/api/run.py",
     "apps/device/README.md",
+    "apps/device/requirements.pi.txt",
     "apps/device/requirements.txt",
     "apps/lock_sim/README.md",
+    "apps/lock_sim/requirements.txt",
+    "apps/web/.gitignore",
+    "apps/web/.prettierignore",
+    "apps/web/.prettierrc.json",
+    "apps/web/README.md",
+    "apps/web/eslint.config.mjs",
+    "apps/web/index.html",
+    "apps/web/package-lock.json",
+    "apps/web/package.json",
+    "apps/web/tsconfig.json",
+    "apps/web/vite.config.mjs",
     "packages/smartlock_protocol/README.md",
+    "packages/smartlock_protocol/pyproject.toml",
+    "deploy/README.md",
+    "deploy/compose/README.md",
+    "deploy/compose/server.tls.yaml",
+    "deploy/compose/lock-sim.yaml",
+    "deploy/compose/device.yaml",
+    "deploy/compose/device.tls.yaml",
+    "deploy/compose/device.simulator.yaml",
 )
 TREES = {
     "apps/api/app": {".py"},
@@ -74,6 +74,9 @@ TREES = {
     "docs": {".md", ".mmd"},
     ".github": {".yml", ".yaml", ".md"},
     "apps/android/app/src": {".java", ".xml"},
+    "deploy/docker": {".Dockerfile"},
+    "deploy/nginx": {".conf"},
+    "tools": {".py", ".md"},
     "deploy/device_console": {".html", ".css", ".js"},
 }
 
@@ -89,13 +92,9 @@ def collect_files():
             and not {"build", "__pycache__", "results"}
             & set(path.relative_to(ROOT / directory).parts)
         )
-    for directory in ("apps/device", "apps/device/cv/code"):
+    # Only source scripts belong here. Never walk operator data in deploy/.
+    for directory in ("apps/device", "apps/device/cv/code", "deploy"):
         files.update((ROOT / directory).glob("*.py"))
-    files.update(
-        path
-        for path in (ROOT / "deploy").iterdir()
-        if path.is_file() and path.suffix in {".py", ".md", ".conf", ".Dockerfile"}
-    )
     for path in files:
         if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(ROOT):
             raise ValueError(f"Invalid release source: {path}")
@@ -156,7 +155,9 @@ def release_evidence(evidence, hashes):
         or [(item["name"], item["exit_code"]) for item in report["checks"]]
         != [(name, 0) for name in CHECK_NAMES]
     ):
-        raise ValueError("Run deploy/verify.py after the last source change before packaging")
+        raise ValueError(
+            "Run python manage.py verify after the last source change before packaging"
+        )
     expected = {name + ".log" for name in CHECK_NAMES} | {"public/security-report.json"}
     if set(report.get("artifacts", {})) != expected:
         raise ValueError("Incomplete verification artifact manifest")

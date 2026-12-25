@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 deploy/check_repository.py
+      - run: python3 manage.py check
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -27,10 +27,10 @@ jobs:
             apps/api/requirements.lock
       - run: pip install -r requirements-dev.txt
       - run: pip install --no-deps ./packages/smartlock_protocol
-      - run: ruff check apps packages deploy manage.py
-      - run: ruff format --check apps packages deploy manage.py
-      - run: python deploy/verify_protocol_package.py --output /tmp/protocol-wheel
-      - run: python deploy/audit_dependencies.py --output /tmp/dependency-audit.json
+      - run: ruff check apps packages deploy tools manage.py
+      - run: ruff format --check apps packages deploy tools manage.py
+      - run: python tools/verify_protocol_package.py --output /tmp/protocol-wheel
+      - run: python tools/audit_dependencies.py --output /tmp/dependency-audit.json
       - run: python -B -W error -m unittest discover -s apps/api/tests -p 'test_*.py' -v
   frontend:
     runs-on: ubuntu-latest
@@ -112,17 +112,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 manage.py check-compose
       - run: python3 deploy/init_secrets.py
       - run: python3 -m pip install cryptography==50.0.1
       - run: python3 deploy/init_local_tls.py
-      - run: docker compose -f compose.yaml -f compose.tls.yaml build
-      - run: docker compose -f compose.yaml -f compose.tls.yaml up -d --wait
+      - run: docker compose -f compose.yaml -f deploy/compose/server.tls.yaml build
+      - run: docker compose -f compose.yaml -f deploy/compose/server.tls.yaml up -d --wait
       - run: curl --fail http://127.0.0.1:8080/health/ready
       - run: curl --fail --cacert deploy/tls/ca.crt https://localhost:8443/health/ready
       - if: always()
-        run: docker compose -f compose.yaml -f compose.tls.yaml logs --tail=100
+        run: docker compose -f compose.yaml -f deploy/compose/server.tls.yaml logs --tail=100
       - if: always()
-        run: docker compose -f compose.yaml -f compose.tls.yaml down
+        run: docker compose -f compose.yaml -f deploy/compose/server.tls.yaml down
   device-image:
     name: device-image (${{ matrix.arch }})
     strategy:
@@ -135,7 +136,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker build -f deploy/device.Dockerfile -t smart-lock-device:ci .
+      - run: docker build -f deploy/docker/device.Dockerfile -t smart-lock-device:ci .
       - name: Verify native image architecture
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
@@ -154,9 +155,9 @@ jobs:
       - run: pip install --no-deps ./packages/smartlock_protocol
       - run: python deploy/init_local_tls.py
       - run: python deploy/simulated_lock.py init
-      - run: docker compose -f compose.lock-sim.yaml up -d --build --wait
-      - run: python deploy/verify_lock_sim.py --output /tmp/arm-lock-verification.json
+      - run: docker compose -f deploy/compose/lock-sim.yaml up -d --build --wait
+      - run: python tools/verify_lock_sim.py --output /tmp/arm-lock-verification.json
       - if: always()
-        run: docker compose -f compose.lock-sim.yaml logs --tail=50
+        run: docker compose -f deploy/compose/lock-sim.yaml logs --tail=50
       - if: always()
-        run: docker compose -f compose.lock-sim.yaml down --volumes
+        run: docker compose -f deploy/compose/lock-sim.yaml down --volumes

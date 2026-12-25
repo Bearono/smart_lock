@@ -149,7 +149,7 @@ class RSAMathTests(unittest.TestCase):
                 operation()
 
     def test_report_records_actual_limits_and_no_key_material(self):
-        script = Path(__file__).resolve().parents[3] / "deploy" / "rsa_math_lab.py"
+        script = Path(__file__).resolve().parents[3] / "tools/lab/rsa_math_lab.py"
         spec = importlib.util.spec_from_file_location("rsa_math_lab_test", script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

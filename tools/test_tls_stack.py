@@ -63,7 +63,7 @@ def verify(
             "-f",
             str(ROOT / "compose.yaml"),
             "-f",
-            str(ROOT / "compose.tls.yaml"),
+            str(ROOT / "deploy/compose/server.tls.yaml"),
             "-f",
             str(config),
         ]

@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
-    "course_package_release", ROOT / "deploy/package_release.py"
+    "course_package_release", ROOT / "tools/package_release.py"
 )
 PACKAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACKAGE)
@@ -153,9 +153,7 @@ class CoursePackagingTests(unittest.TestCase):
 
     def test_evidence_lifecycle_and_authenticated_artifact_list(self):
         with patch.dict(sys.modules, {"package_release": PACKAGE}):
-            spec = importlib.util.spec_from_file_location(
-                "course_verify", ROOT / "deploy/verify.py"
-            )
+            spec = importlib.util.spec_from_file_location("course_verify", ROOT / "tools/verify.py")
             verify = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(verify)
         checks = [(name, [name], ROOT) for name in PACKAGE.CHECK_NAMES]
@@ -217,6 +215,22 @@ class CoursePackagingTests(unittest.TestCase):
     def test_components_and_rebuild_resources_are_included(self):
         names = {path.relative_to(ROOT).as_posix() for path in PACKAGE.collect_files()}
         for required in (
+            "compose.yaml",
+            "deploy/compose/server.tls.yaml",
+            "deploy/compose/lock-sim.yaml",
+            "deploy/compose/device.yaml",
+            "deploy/compose/device.tls.yaml",
+            "deploy/compose/device.simulator.yaml",
+            "deploy/docker/device.Dockerfile",
+            "deploy/docker/backend.Dockerfile",
+            "deploy/docker/web.Dockerfile",
+            "deploy/docker/lock-sim.Dockerfile",
+            "deploy/nginx/web.conf",
+            "deploy/nginx/web.tls.conf",
+            "deploy/nginx/device.tls.conf",
+            "tools/check_compose.py",
+            "tools/verify.py",
+            "tools/package_release.py",
             "requirements-dev.txt",
             "pyproject.toml",
             "apps/android/build_sdk.py",
@@ -227,8 +241,8 @@ class CoursePackagingTests(unittest.TestCase):
             "apps/web/.prettierignore",
             "apps/device/requirements.txt",
             "docs/reference/api.md",
-            "CONTRIBUTING.md",
-            "SECURITY.md",
+            ".github/CONTRIBUTING.md",
+            ".github/SECURITY.md",
         ):
             self.assertIn(required, names)
         self.assertFalse(any(name.startswith(("examples/", "docs/archive/")) for name in names))

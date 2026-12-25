@@ -11,13 +11,32 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
-    "repository_checks", ROOT / "deploy/check_repository.py"
+    "repository_checks", ROOT / "tools/check_repository.py"
 )
 checks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checks)
 
 
 class RepositoryContracts(unittest.TestCase):
+    def test_deployment_layout_retains_one_default_entry(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertTrue(checks.check_deployment_layout(root, []))
+            default = root / "compose.yaml"
+            default.touch()
+            valid = [
+                default,
+                root / "deploy/compose/device.yaml",
+                root / "deploy/docker/web.Dockerfile",
+            ]
+            self.assertEqual(checks.check_deployment_layout(root, valid), [])
+            stray = [
+                root / "compose.extra.yaml",
+                root / "docker-compose.yml",
+                root / "deploy/web.Dockerfile",
+            ]
+            self.assertEqual(len(checks.check_deployment_layout(root, valid + stray)), len(stray))
+
     def test_shared_and_business_layers_reject_reverse_imports(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -34,6 +34,7 @@ API 的快照和登录二维码已改用 OpenCV，无需安装 Pillow。快照�
 | 层           | 命令或入口                                                   | 证明范围                                                   |
 | ------------ | ------------------------------------------------------------ | ---------------------------------------------------------- |
 | 仓库约束     | `python manage.py check`                                     | 组件、依赖边界、链接和产物隔离                             |
+| 容器配置     | `python manage.py check-compose` | 解析 9 种组合，检查挂载、网络、数据卷和镜像构建路径，无需启动容器 |
 | 通用软件验收 | `python manage.py verify`                                    | 仓库约束、Python 静态检查与格式、协议 wheel、API 回归、Web 单测与构建检查 |
 | 浏览器       | Web `test:browser`、`test:integration`、`test:material`、`test:device-console`、`test:lock-simulator`      | 布局、状态流转与真实 HTTP 集成                             |
 | Android      | `python manage.py android-test --jdk <JDK>`、`android-build` | 主应用 JVM 回归与 APK 构建，均启用 `-Xlint:all -Werror`                                 |
@@ -52,7 +53,8 @@ API 的快照和登录二维码已改用 OpenCV，无需安装 Pillow。快照�
 - 数据库、私钥、模板、采集照片、SDK、虚拟环境和构建产物放入被忽略目录。
 - `outputs` 用于本机调试证据，`releases` 用于已验证产物，`instance` 用于本机运行状态。
 - 配置通过环境变量和显式文件路径注入，不把个人路径、账号或密钥提交到示例。
-- Compose 文件保留根目录标准入口；`deploy` 内工具保持稳定，避免目录整理破坏原生 Pi 的部署路径。
+- 根目录只保留一个默认入口 [compose.yaml](../compose.yaml)。可选配置按[组合说明](../deploy/compose/README.md)放入 `deploy/compose/`。镜像和网关分别放入 `deploy/docker/`、`deploy/nginx/`。
+- 现场部署命令放入 `deploy/`，仓库检查、验收和打包脚本放入 [tools/](../tools/README.md)。日常操作优先使用 `manage.py`，新增发布文件要同步更新 [打包清单](../tools/package_release.py)。
 - 移除失效入口和未使用实现；保留共享协议所需的教学基线与回归。
 
 ## 发布
@@ -74,4 +76,4 @@ python manage.py package releases/smartlock-source.zip --verification releases/v
 
 打包时使用对应的验收目录和全新的 ZIP 文件名。源码指纹包含仓库文档，验收后修改文档也要重新运行 `verify`。打包器复核源码和日志摘要，回读 ZIP 后写出配套的 `.sha256` 文件。ZIP 的 `verification/` 目录提供结构化报告和日志摘要，原始日志留在本机。GitHub 自动生成的标签源码归档只包含该标签的仓库文件。
 
-贡献流程见 [CONTRIBUTING](../CONTRIBUTING.md)。文档按用户操作、开发维护与接口参考组织，信息由对应责任文档维护，历史过程保留在 Git 和 Release 记录中。
+贡献流程见 [CONTRIBUTING](../.github/CONTRIBUTING.md)。文档按用户操作、开发维护与接口参考组织，信息由对应责任文档维护，历史过程保留在 Git 和 Release 记录中。

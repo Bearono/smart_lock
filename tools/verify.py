@@ -24,33 +24,24 @@ def commands(output):
     if npm is None:
         raise RuntimeError("Node/npm is required for software acceptance")
     frontend = ROOT / "apps/web"
+    python_sources = ["apps", "packages", "deploy", "tools", "manage.py"]
     checks = [
-        ("repository", [sys.executable, "deploy/check_repository.py"], ROOT),
+        ("repository", [sys.executable, "tools/check_repository.py"], ROOT),
         (
             "python-lint",
-            [sys.executable, "-m", "ruff", "check", "apps", "packages", "deploy", "manage.py"],
+            [sys.executable, "-m", "ruff", "check", *python_sources],
             ROOT,
         ),
         (
             "python-format",
-            [
-                sys.executable,
-                "-m",
-                "ruff",
-                "format",
-                "--check",
-                "apps",
-                "packages",
-                "deploy",
-                "manage.py",
-            ],
+            [sys.executable, "-m", "ruff", "format", "--check", *python_sources],
             ROOT,
         ),
         (
             "protocol-wheel",
             [
                 sys.executable,
-                "deploy/verify_protocol_package.py",
+                "tools/verify_protocol_package.py",
                 "--output",
                 str(output / "protocol-wheel"),
             ],

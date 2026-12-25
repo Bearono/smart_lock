@@ -7,8 +7,24 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_PROJECT = "smart-lock"
-SERVER = ["docker", "compose", "-p", SERVER_PROJECT, "-f", "compose.yaml", "-f", "compose.tls.yaml"]
-SIMULATOR = ["docker", "compose", "-p", "smart-lock-arm-simulator", "-f", "compose.lock-sim.yaml"]
+SERVER = [
+    "docker",
+    "compose",
+    "-p",
+    SERVER_PROJECT,
+    "-f",
+    "compose.yaml",
+    "-f",
+    "deploy/compose/server.tls.yaml",
+]
+SIMULATOR = [
+    "docker",
+    "compose",
+    "-p",
+    "smart-lock-arm-simulator",
+    "-f",
+    "deploy/compose/lock-sim.yaml",
+]
 WAIT = ["-d", "--wait", "--wait-timeout", "150"]
 REQUIRED_FILES = (
     "deploy/secrets/app_key",

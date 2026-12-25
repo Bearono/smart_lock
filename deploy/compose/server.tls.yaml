@@ -1,4 +1,4 @@
-# Optional TLS entry point. Existing localhost HTTP preview remains available.
+# Overlay on the root compose.yaml. Bind paths resolve from the repository root.
 services:
   backend:
     environment:
@@ -8,7 +8,7 @@ services:
   web:
     ports: ['${SMART_LOCK_TLS_BIND_IP:-127.0.0.1}:${SMART_LOCK_TLS_PORT:-8443}:8443']
     volumes:
-      - ./deploy/nginx.tls.conf:/etc/nginx/smartlock-listeners/tls.conf:ro
+      - ./deploy/nginx/web.tls.conf:/etc/nginx/smartlock-listeners/tls.conf:ro
       - ./deploy/tls/ca.crt:/etc/smartlock-tls/ca.crt:ro
       - ./deploy/tls/server.crt:/etc/smartlock-tls/server.crt:ro
       - ./deploy/tls/server.key:/etc/smartlock-tls/server.key:ro

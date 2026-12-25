@@ -18,6 +18,7 @@
 - **彩排通行**。依次运行 `python manage.py web-build` 和 `python manage.py rehearse`。终端给出临时账号和地址。给演练住户授权后模拟入镜，观察开锁和复锁。住户离开后撤权，再次入镜应留下拒绝记录。[彩排步骤](../README.md)
 - **代码与接口回归**。运行 `python manage.py verify`。本轮结果、源码指纹和日志摘要保存在 `releases/verification/verification.json`。
 - **浏览器界面与真实 API**。使用独立夹具检查两个角色的工作区、访客流程、窄屏、键盘操作、诊断台和模拟锁面板。[Web 测试指南](../apps/web/README.md)
+- **容器配置**。运行 `python manage.py check-compose`，使用测试参数解析[服务和设备配置](../deploy/compose/README.md)。该检查无需 Docker 守护进程，实际启动和健康检查由容器任务执行。
 - **设备镜像与模拟器**。`device-image` 在 amd64 和 arm64 镜像中运行离线回归。`lock-simulator` 通过 HTTPS 核对签名命令、重复投递、故障反馈和自动复锁。[CI 工作流](../.github/workflows/verify.yml)
 
 公开的 CI 结果按提交查询。[GitHub Actions 历史](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml)

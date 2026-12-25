@@ -23,8 +23,8 @@ SOURCE_PATHS = ("apps/device", "packages/smartlock_protocol/smartlock_protocol")
 SOURCE_FILES = (
     "deploy/device_acceptance.py",
     "deploy/pi_native.py",
-    "deploy/course_benchmark.py",
-    "deploy/protocol_benchmark.py",
+    "tools/lab/course_benchmark.py",
+    "tools/lab/protocol_benchmark.py",
 )
 
 

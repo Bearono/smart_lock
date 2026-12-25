@@ -1,12 +1,12 @@
-# Enable after issuing a certificate whose SAN matches the Pi service address.
+# Overlay on device.yaml. The certificate SAN must match the Pi service address.
 services:
   device-tls:
     image: nginx:stable-alpine
     ports: ['${DEVICE_TLS_BIND_IP:?Set Pi LAN bind address}:8443:8443']
     volumes:
-      - ./deploy/nginx.device.tls.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./deploy/tls/device.crt:/etc/smartlock-tls/device.crt:ro
-      - ./deploy/tls/device.key:/etc/smartlock-tls/device.key:ro
+      - ../nginx/device.tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../tls/device.crt:/etc/smartlock-tls/device.crt:ro
+      - ../tls/device.key:/etc/smartlock-tls/device.key:ro
     depends_on:
       device: {condition: service_healthy}
     read_only: true

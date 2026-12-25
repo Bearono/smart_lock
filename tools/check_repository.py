@@ -165,14 +165,40 @@ def check_imports(root, paths):
     return errors
 
 
+def check_deployment_layout(root, paths):
+    """Keep a single default Compose entry and separate optional deployment files."""
+    errors = []
+    if not (root / "compose.yaml").is_file():
+        errors.append("Missing default compose.yaml")
+    for path in paths:
+        if (
+            path.parent == root
+            and path.name != "compose.yaml"
+            and re.fullmatch(r"(?:docker-)?compose(?:[.-].+)?\.ya?ml", path.name)
+        ):
+            errors.append(f"Move {path.name} to deploy/compose/")
+        if path.parent == root / "deploy" and path.suffix in (".Dockerfile", ".conf"):
+            errors.append(f"Move {path.name} to deploy/docker/ or deploy/nginx/")
+    return errors
+
+
 def audit(root=ROOT):
     root = Path(root).resolve()
     paths = source_files(root)
     errors = []
     workspace = tomllib.loads((root / "workspace.toml").read_text(encoding="utf-8"))
     documents = [
-        root / name for name in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "deploy/README.md")
+        root / name
+        for name in (
+            "README.md",
+            ".github/CONTRIBUTING.md",
+            ".github/SECURITY.md",
+            "deploy/README.md",
+            "deploy/compose/README.md",
+            "tools/README.md",
+        )
     ]
+    errors.extend(check_deployment_layout(root, paths))
     for section in ("applications", "libraries"):
         for name, component in workspace[section].items():
             directory = (root / component["path"]).resolve()

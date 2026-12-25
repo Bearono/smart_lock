@@ -10,7 +10,7 @@ COPY apps/api/app /app/app
 COPY apps/api/config.py apps/api/run.py /app/
 COPY deploy/backup.py /app/backup.py
 RUN --mount=type=bind,source=.,target=/src \
-    cd /src/deploy && python -c "from package_release import source_digest, source_hashes; print(source_digest(source_hashes()))" > /app/source.sha256
+    cd /src/tools && python -c "from package_release import source_digest, source_hashes; print(source_digest(source_hashes()))" > /app/source.sha256
 USER 10001:10001
 EXPOSE 8000
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--timeout", "60", "--access-logfile", "-", "--error-logfile", "-", "run:app"]

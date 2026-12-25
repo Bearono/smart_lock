@@ -2,6 +2,10 @@
 
 参考部署由电脑上的 API、网页、HTTPS 和 ARM64 模拟锁，以及树莓派上的 CSI 摄像头服务组成。首次部署先阅读[开发环境](../docs/development.md)；支持范围见[验证说明](../docs/acceptance.md)。所有命令从仓库根目录执行。
 
+[电脑服务](#电脑服务) · [账户与设备](#账户与设备) · [树莓派 CSI](#树莓派-csi-服务) · [模型与模板](#模型与人脸模板) · [设备容器](#设备容器) · [备份与恢复](#升级备份与恢复)
+
+[Compose 组合说明](compose/README.md)列出了各场景的配置顺序及旧路径迁移说明。镜像构建文件集中在 [docker/](docker/)，网关配置集中在 [nginx/](nginx/)。执行 `python manage.py check-compose` 可在启动前检查部署配置。
+
 ## 电脑服务
 
 全新部署先准备应用密钥、本地 HTTPS 证书及模拟器独立密钥，再构建并启动服务。Windows 上先启动 Docker Desktop，x86 电脑需支持运行 ARM64 镜像。
@@ -26,7 +30,7 @@ python manage.py stack status
 python manage.py stack stop
 ```
 
-`smart-lock` 项目运行 `backend` 和 `web`，数据库任务 `init` 完成后以状态码 0 退出。`smart-lock-arm-simulator` 项目运行 `lock-sim`。停止演示会保留两组数据卷，分别存放业务数据和模拟锁状态。需要邮件通知时，在运行 Compose 的环境中设置 `SMTP_SERVER`、`SMTP_PORT`、`SENDER_EMAIL`、`SENDER_PASSWORD` 和 `RECEIVER_EMAIL`。默认端口为 465，使用 TLS 并验证服务器证书。配置更新后运行 `docker compose -f compose.yaml -f compose.tls.yaml --profile notifications up -d backend notifications`，让新配置同时到达写入告警的后台和投递进程。
+`smart-lock` 项目运行 `backend` 和 `web`，数据库任务 `init` 完成后以状态码 0 退出。`smart-lock-arm-simulator` 项目运行 `lock-sim`。停止演示会保留两组数据卷，分别存放业务数据和模拟锁状态。需要邮件通知时，在运行 Compose 的环境中设置 `SMTP_SERVER`、`SMTP_PORT`、`SENDER_EMAIL`、`SENDER_PASSWORD` 和 `RECEIVER_EMAIL`。默认端口为 465，使用 TLS 并验证服务器证书。配置更新后运行 `docker compose -f compose.yaml -f deploy/compose/server.tls.yaml --profile notifications up -d backend notifications`，让新配置同时到达写入告警的后台和投递进程。
 
 管理页的“安全证据”显示当前镜像对应的验收状态。运行 `python manage.py verify` 后，Compose 从 `releases/verification/public` 只读挂载公开摘要，并与镜像构建时计算的源码指纹核对。使用自定义输出目录时，将 `SMART_LOCK_VERIFICATION_DIR` 指向该目录后再启动 Compose；交付源码包内已有证据时可设为 `./verification`。验收与镜像需来自同一份源码。
 
@@ -151,26 +155,26 @@ export SMART_LOCK_MODELS_DIR="$PWD/deploy/device/models"
 
 ## 设备容器
 
-`compose.device.yaml` 提供 USB/V4L2 部署选项；CSI 使用上面的原生服务。镜像在内存充足的目标架构主机构建，避免在 2 GB Pi 上承担 C++ 构建负载。
+`deploy/compose/device.yaml` 提供 USB/V4L2 部署选项；CSI 使用上面的原生服务。镜像在内存充足的目标架构主机构建，避免在 2 GB Pi 上承担 C++ 构建负载。
 
 ```sh
-docker build -f deploy/device.Dockerfile -t smart-lock-device:local .
+docker build -f deploy/docker/device.Dockerfile -t smart-lock-device:local .
 docker run --rm --network none --read-only --tmpfs /tmp smart-lock-device:local python /app/device_smoke.py
 docker run --rm --network none --read-only --tmpfs /tmp smart-lock-device:local python -B -m unittest discover -s /app/tests -v
 ```
 
-部署前提供 `deploy/secrets/device_key`、模型和模板，设置 `SMART_LOCK_DEVICE_ID`、`BACKEND_URL`、`DEVICE_TLS_BIND_IP` 及摄像头 `VIDEO_GID`。维护主机执行 `issue_device_tls.py --host DEVICE_ADDRESS` 签发独立设备证书，仅传输 `device.crt`、`device.key` 和 `ca.crt`：
+部署前提供 `deploy/secrets/device_key`、模型和模板，设置 `SMART_LOCK_DEVICE_ID`、`BACKEND_URL`、`DEVICE_TLS_BIND_IP` 及摄像头 `VIDEO_GID`。维护主机执行 `python deploy/issue_device_tls.py --host DEVICE_ADDRESS` 签发独立设备证书，仅传输 `device.crt`、`device.key` 和 `ca.crt`：
 
 ```sh
-docker compose -f compose.device.yaml -f compose.device.tls.yaml up -d --wait
+docker compose -f deploy/compose/device.yaml -f deploy/compose/device.tls.yaml up -d --wait
 ```
 
-USB 设备需要联动模拟门锁时，再合入 `compose.device.simulator.yaml`。以下示例在同一 Docker 主机运行 USB 设备和 ARM 模拟器。先启动模拟器，再接入其 Compose 网络。设备容器通过 `lock-sim` 访问模拟器，并用项目 CA 校验证书。首次部署的初始化命令已将此名称加入证书；既有部署请核对服务器证书包含该 DNS 名后再使用下列地址。
+USB 设备需要联动模拟门锁时，再合入 `deploy/compose/device.simulator.yaml`。以下示例在同一 Docker 主机运行 USB 设备和 ARM 模拟器。先启动模拟器，再接入其 Compose 网络。设备容器通过 `lock-sim` 访问模拟器，并用项目 CA 校验证书。首次部署的初始化命令已将此名称加入证书；既有部署请核对服务器证书包含该 DNS 名后再使用下列地址。
 
 ```sh
 export SMART_LOCK_SIMULATOR_URL=https://lock-sim:5444
 export SMART_LOCK_SIMULATOR_SECRET_FILE="$PWD/instance/lock-sim/simulator_key"
-docker compose -f compose.device.yaml -f compose.device.tls.yaml -f compose.device.simulator.yaml up -d --wait
+docker compose -f deploy/compose/device.yaml -f deploy/compose/device.tls.yaml -f deploy/compose/device.simulator.yaml up -d --wait
 ```
 
 已部署到其他主机时，请指定设备容器可访问、与证书匹配的 HTTPS 地址，并用 `SMART_LOCK_SIMULATOR_NETWORK` 指向本机已有的可路由 Docker 网络。主机上的密钥文件须允许容器 UID 10001 读取，并限制其他账户访问。容器内的 `localhost` 指向设备容器自身。
@@ -192,7 +196,7 @@ docker compose -f compose.device.yaml -f compose.device.tls.yaml -f compose.devi
 
 ```sh
 docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python /app/backup.py backup /backups/release.zip
-docker compose -f compose.lock-sim.yaml run --rm --no-deps -v "$PWD/deploy/backups:/backups" lock-sim python -m tarfile -c /backups/lock-state.tar /data
+docker compose -f deploy/compose/lock-sim.yaml run --rm --no-deps -v "$PWD/deploy/backups:/backups" lock-sim python -m tarfile -c /backups/lock-state.tar /data
 ```
 
 先创建 `deploy/backups`，在 Linux 上确保容器 UID 10001 可写。归档必须使用新文件名。恢复只允许写入新的空目录或空卷，先独立验证再切换：

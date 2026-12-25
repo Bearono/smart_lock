@@ -1,6 +1,6 @@
 # 贡献与维护
 
-从 [README](README.md) 和 [开发指南](docs/development.md) 开始。当前组件清单以 `workspace.toml` 为准，主分支应保持可构建。
+从 [README](../README.md) 和 [开发指南](../docs/development.md) 开始。当前组件清单以 `workspace.toml` 为准，主分支应保持可构建。
 
 ## 修改流程
 

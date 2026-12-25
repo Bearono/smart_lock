@@ -49,7 +49,7 @@ class CameraController:
                 "-f",
                 "compose.yaml",
                 "-f",
-                "compose.tls.yaml",
+                "deploy/compose/server.tls.yaml",
                 "exec",
                 "-T",
                 "backend",

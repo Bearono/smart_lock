@@ -28,6 +28,8 @@ examples/legacy_cv
 **/*.mp4
 **/*.pptx
 outputs
+compose.override.yaml
+compose.override.yml
 deploy/secrets
 deploy/tls
 deploy/backups
