@@ -9,6 +9,8 @@ cryptography==50.0.1
 pyotp==2.10.0
 qrcode==8.2
 requests==2.34.2
-Pillow==13.0.0
+imagesize==2.0.1
+numpy==2.2.4
+opencv-python-headless==4.11.0.86
 spake2==0.9
 gunicorn==26.2.0

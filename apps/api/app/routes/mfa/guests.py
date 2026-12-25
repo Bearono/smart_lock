@@ -94,7 +94,7 @@ def verify_guest_pass():
 
     # 检查有效期
     now = datetime.now()
-    if now < guest_pass.valid_from or now > guest_pass.valid_until:
+    if not guest_pass.valid_from <= now < guest_pass.valid_until:
         return jsonify({"msg": "Pass code expired"}), 401
 
     # The update serializes parallel reservations on the pass. An existing exchange

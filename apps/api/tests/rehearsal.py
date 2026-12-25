@@ -2,7 +2,6 @@
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from io import BytesIO
 import os
 from pathlib import Path
 import secrets
@@ -13,7 +12,8 @@ import time
 from unittest.mock import patch
 
 from flask import Flask, Response, abort, jsonify, send_from_directory
-from PIL import Image, ImageDraw, ImageFont
+import cv2
+import numpy as np
 import pyotp
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,23 +67,26 @@ class SimulatedBolt:
 
 
 def preview_card(present):
-    canvas = Image.new("RGB", (640, 480), "#172633")
-    draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((32, 32, 608, 448), radius=24, outline="#78909e", width=2)
-    draw.text((58, 58), "SOFTWARE REHEARSAL", font=ImageFont.load_default(size=24), fill="#d6eaf5")
-    draw.ellipse((58, 216, 90, 248), fill="#7edcbb" if present else "#8298a5")
-    draw.text(
-        (108, 209),
-        "Resident in view" if present else "No resident in view",
-        font=ImageFont.load_default(size=36),
-        fill="white",
+    canvas = np.full((480, 640, 3), (51, 38, 23), dtype=np.uint8)
+    cv2.rectangle(canvas, (32, 32), (608, 448), (158, 144, 120), 2, cv2.LINE_AA)
+    cv2.circle(
+        canvas, (74, 232), 16, (187, 220, 126) if present else (165, 152, 130), -1, cv2.LINE_AA
     )
-    draw.text(
-        (58, 382), "Synthetic camera input", font=ImageFont.load_default(size=20), fill="#c2d4dd"
-    )
-    output = BytesIO()
-    canvas.save(output, format="JPEG", quality=80)
-    return output.getvalue()
+    for text, point, scale, color in (
+        ("SOFTWARE REHEARSAL", (58, 82), 0.8, (245, 234, 214)),
+        (
+            "Resident in view" if present else "No resident in view",
+            (108, 244),
+            1.3,
+            (255, 255, 255),
+        ),
+        ("Synthetic camera input", (58, 402), 0.65, (221, 212, 194)),
+    ):
+        cv2.putText(canvas, text, point, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
+    ok, encoded = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    if not ok:
+        raise RuntimeError("Cannot render rehearsal preview")
+    return encoded.tobytes()
 
 
 def device_app(transport, feed, entry, bolt):
@@ -186,7 +189,13 @@ def rehearsal(dist):
         bolt = SimulatedBolt(StateStore(root / "lock.db"))
         secret, revision = secrets.token_hex(32), secrets.token_hex(32)
         transport = NetworkTransmitter(url, DOOR, secret)
-        entry = EntryWorker(feed, transport, Lock(), int, lambda _: (RESIDENT, 1.0, 1.0, revision))
+
+        def analyze(count):
+            if count != 1:
+                return {"reason": "MULTIPLE_FACES" if count else "FACE_MISSING"}
+            return dict(username=RESIDENT, similarity=1.0, liveness=1.0, revision=revision)
+
+        entry = EntryWorker(feed, transport, Lock(), int, analyze)
         device_url = stack.enter_context(serve(device_app(transport, feed, entry, bolt)))
         demo = Rehearsal(
             url,

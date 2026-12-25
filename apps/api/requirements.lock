@@ -1,4 +1,4 @@
-# Resolved and exercised in the Python 3.12 Linux delivery image.
+# Pinned dependencies for the Python 3.12 Linux delivery image.
 bcrypt==5.0.0
 blinker==1.9.0
 certifi==2026.10.23
@@ -13,10 +13,12 @@ Flask-SQLAlchemy==3.1.1
 greenlet==3.5.5
 gunicorn==26.2.0
 idna==3.19
+imagesize==2.0.1
 itsdangerous==2.2.0
 Jinja2==3.1.6
 MarkupSafe==3.0.3
-pillow==13.0.0
+numpy==2.2.4
+opencv-python-headless==4.11.0.86
 pycparser==3.0
 PyJWT==2.15.0
 PyMySQL==1.2.0

@@ -9,6 +9,7 @@ import requests
 from flask import Blueprint, abort, jsonify, request
 from flask_jwt_extended import jwt_required, verify_jwt_in_request
 from smartlock_protocol.command_auth import signature
+from smartlock_protocol.transport import json_object, read_limited
 from sqlalchemy.exc import IntegrityError
 
 from app.authenticators import lock_account
@@ -21,13 +22,14 @@ from app.models import (
     DeviceProvisioning,
     FaceEnrollment,
     FaceEnrollmentRequest,
+    MFACredential,
     User,
 )
 from app.permissions import current_user
 from app.provisioning import device_password, validate_device_id
 from app.routes.admin import admin_required
 from app.time_contract import timestamp
-from app.validation import validate_username
+from app.validation import valid_row_id, validate_username
 
 enrollments_bp = Blueprint("enrollments", __name__)
 
@@ -61,6 +63,12 @@ def resident_overview():
     rows = {r.device_id: r for r in FaceEnrollment.query.filter_by(user_id=user.id)}
     ids = sorted(grants | rows.keys())
     names = door_names(ids)
+    locked = {
+        device_id
+        for (device_id,) in db.session.query(MFACredential.device_id).filter_by(
+            user_id=user.id, credential_type="device", is_locked=True
+        )
+    }
     enabled = {
         p.device_id
         for p in DeviceProvisioning.query.filter(
@@ -74,6 +82,7 @@ def resident_overview():
                 display_name=names.get(i, i),
                 granted=i in grants and i in enabled,
                 enabled=i in enabled,
+                locked=i in locked,
                 enrolled=bool(rows[i].revision) if i in rows else False,
                 enrollment_status=enrollment_status(rows[i]) if i in rows else "none",
                 request_ref=rows[i].updated_at.isoformat()
@@ -143,7 +152,7 @@ def close_request(user_id, action):
     data = request.get_json()
     door, ref = data.get("device_id"), data.get("request_ref")
     if (
-        type(user_id) is not int
+        not valid_row_id(user_id)
         or not isinstance(ref, str)
         or (door is not None and not validate_device_id(door))
     ):
@@ -173,6 +182,10 @@ def close_request(user_id, action):
 @admin_required
 def list_enrollments():
     target = request.args.get("user_id", type=int)
+    if "user_id" in request.args and (
+        not valid_row_id(target) or len(request.args.getlist("user_id")) != 1
+    ):
+        abort(400, description="Invalid user_id")
     records = db.session.query(FaceEnrollment, User.username).join(User)
     waiting = db.session.query(FaceEnrollmentRequest, User.username).join(User)
     if target is not None:
@@ -210,22 +223,8 @@ def list_enrollments():
     return jsonify(items=sorted(items, key=lambda r: r["updated_at"], reverse=True))
 
 
-def prepared_enrollment_expired(error):
-    if (
-        not isinstance(error, requests.HTTPError)
-        or error.response is None
-        or error.response.status_code != 409
-    ):
-        return False
-    try:
-        reply = error.response.json()
-    except ValueError:
-        return False
-    # Older devices report the same condition without a machine-readable code.
-    return isinstance(reply, dict) and (
-        reply.get("code") == "ENROLLMENT_EXPIRED"
-        or reply.get("msg") == "Prepared enrollment expired"
-    )
+class PreparationExpired(ValueError):
+    """Only an explicit expiry reply allows a fresh capture after activation started."""
 
 
 def device_operation(device_id, origin, operation, payload):
@@ -233,29 +232,39 @@ def device_operation(device_id, origin, operation, payload):
     secret = device_password(device_id)
     body, headers = signed_command(device_id, path, payload)
     db.session.rollback()
-    result = requests.post(
+    with requests.post(
         origin + path,
         data=body,
         headers=headers,
         allow_redirects=False,
+        stream=True,
         timeout=(3, 32 if operation == "prepare" else 8),
-    )
-    result.raise_for_status()
-    if result.status_code != 200:
-        raise ValueError("Unexpected enrollment response")
+    ) as result:
+        if result.status_code == 409:
+            conflict = json_object(read_limited(result, 4096))
+            # Older devices reported the message without a machine-readable code.
+            if (
+                conflict.get("code") == "ENROLLMENT_EXPIRED"
+                or conflict.get("msg") == "Prepared enrollment expired"
+            ):
+                raise PreparationExpired()
+        result.raise_for_status()
+        if result.status_code != 200:
+            raise ValueError("Unexpected enrollment response")
+        raw = read_limited(result, 4096)
+        supplied = result.headers.get("X-Enrollment-Proof", "")
     proof = signature(
         secret,
         "RESPONSE",
         path,
         headers["X-Command-Time"],
         headers["X-Command-Nonce"],
-        result.content,
+        raw,
     )
-    supplied = result.headers.get("X-Enrollment-Proof", "")
     if not re.fullmatch("[0-9a-f]{64}", supplied) or not hmac.compare_digest(supplied, proof):
         raise ValueError("Invalid device response")
-    reply = result.json()
-    if not isinstance(reply, dict) or reply.get("attempt") != payload["attempt"]:
+    reply = json_object(raw)
+    if reply.get("attempt") != payload["attempt"]:
         raise ValueError("Incorrect enrollment attempt")
     revision = reply.get("revision")
     if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
@@ -295,7 +304,7 @@ def import_enrollment():
 def supervise(*, importing):
     data = request.get_json() or {}
     user_id, door = data.get("user_id"), data.get("device_id")
-    if type(user_id) is not int or not validate_device_id(door):
+    if not valid_row_id(user_id) or not validate_device_id(door):
         abort(400, description="User and device IDs are required")
     actor = current_user().username
     lock_account(user_id)
@@ -363,7 +372,7 @@ def supervise(*, importing):
         if row.status == "completed":
             return jsonify(status="completed", enrolled=True)
         # A lost activation reply is recoverable: retry the same prepared revision.
-        if row.status != "activating" or prepared_enrollment_expired(exc):
+        if row.status != "activating" or isinstance(exc, PreparationExpired):
             row.status, row.candidate = "failed", None
             if not row.revision:
                 row.template_name = None

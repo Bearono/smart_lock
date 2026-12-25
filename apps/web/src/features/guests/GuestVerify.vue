@@ -80,6 +80,10 @@ onScopeDispose(flow.dispose)
                   : '验证并申请开门'
           }}
         </button>
+        <template v-if="(credential || uncertain) && !busy && !state.retryAt">
+          <p class="subtext">退出会清除本机查询凭据，已提交的命令仍可能执行。请先核对门锁状态。</p>
+          <button class="button" type="button" @click="flow.reset()">结束本次操作并清除凭据</button>
+        </template>
         <p class="subtext">验证通过时会使用一次验证额度。请勿反复提交或刷新页面。</p>
       </form>
       <div v-else class="stack">

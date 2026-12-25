@@ -7,7 +7,8 @@ import sqlite3
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
+from io import BytesIO
+import requests
 import unittest
 from unittest.mock import ANY
 from unittest.mock import Mock
@@ -19,6 +20,13 @@ sys.path.insert(0, str(ROOT / "apps/lock_sim"))
 spec = importlib.util.spec_from_file_location("lock_sim_service", ROOT / "apps/lock_sim/service.py")
 service = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(service)
+
+
+def streamed(status, data=b""):
+    response = requests.Response()
+    response.status_code = status
+    response.raw = BytesIO(data)
+    return response
 
 
 class LockSimulatorTests(unittest.TestCase):
@@ -180,6 +188,32 @@ class LockSimulatorTests(unittest.TestCase):
         self.now += 5
         self.assertEqual(self.display().json["reported_status"], "LOCKED")
 
+    def test_clearing_jam_rearms_relock_even_when_feedback_is_still_lost(self):
+        self.post("/commands", self.command())
+        self.post("/fault", {"fault": "jammed"})
+        self.now += 5
+        self.assertEqual(self.display().json["reported_status"], "UNLOCKED")
+        self.post("/fault", {"fault": "feedback_lost"})
+        self.now += 4
+        self.post("/fault", {"fault": "feedback_lost"})
+        self.now += 1
+        state = self.display().json
+        self.assertEqual(state["reported_status"], "UNKNOWN")
+        self.assertEqual(state["command_count"], 3)
+        self.assertEqual(state["commands"][0]["target_status"], "LOCKED")
+        self.assertEqual(state["commands"][0]["reported_status"], "UNKNOWN")
+        self.assertEqual(self.post("/fault", {"fault": "normal"}).json["reported_status"], "LOCKED")
+
+    def test_restart_repairs_missing_relock_deadline_from_earlier_fault_transition(self):
+        self.post("/commands", self.command())
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE bolt SET relock_at=NULL, fault='feedback_lost' WHERE id=1")
+        store = service.StateStore(self.path, clock=lambda: self.now)
+        self.now += 5
+        store.relock_if_due()
+        self.assertEqual(store.set_fault("normal")["reported_status"], "LOCKED")
+        self.assertEqual(store.read()["command_count"], 2)
+
     def test_legacy_database_migration_keeps_state_and_does_not_invent_timestamps(self):
         legacy = Path(self.directory.name) / "legacy.db"
         with closing(sqlite3.connect(legacy)) as db, db:
@@ -237,6 +271,7 @@ class LockSimulatorTests(unittest.TestCase):
         for change in (
             {"expires_at": 999},
             {"expires_at": 1061},
+            {"expires_at": 10**400},
             {"expires_at": True},
             {"id": "../escape"},
             {"target_status": "OPEN"},
@@ -254,6 +289,15 @@ class LockSimulatorTests(unittest.TestCase):
         self.post("/fault", {"fault": "feedback_lost"})
         result = self.post("/commands", self.command("b")).json
         self.assertEqual((result["status"], result["reported_status"]), ("failed", "UNKNOWN"))
+        # Preserve the simulator wire format while distinguishing missing
+        # feedback from a confirmed mismatch in the backend receipt.
+        sys.path.insert(0, str(ROOT / "apps/device"))
+        from command_executor import command_receipt
+
+        self.assertEqual(
+            command_receipt(self.command("b"), result),
+            ("unconfirmed", "UNKNOWN", "COMMAND_INTERRUPTED", None),
+        )
         self.post("/fault", {"fault": "normal"})
         self.assertEqual(self.post("/state", {}).json["reported_status"], "UNLOCKED")
         restricted = service.create_app(
@@ -274,16 +318,15 @@ class LockSimulatorTests(unittest.TestCase):
         ca.write_text("test transport does not open a TLS connection")
 
         class HTTPFixture:
-            def post(self, url, *, data, headers, verify, timeout, allow_redirects):
+            def post(self, url, *, data, headers, verify, timeout, allow_redirects, stream):
+                test.assertTrue(stream)
                 test.assertEqual(verify, str(ca))
                 test.assertEqual(timeout, (2, 3))
                 test.assertIs(allow_redirects, False)
                 response = client.post(
                     url.removeprefix("https://lock.test"), data=data, headers=headers
                 )
-                return SimpleNamespace(
-                    status_code=response.status_code, content=response.data, json=response.get_json
-                )
+                return streamed(response.status_code, response.data)
 
         actuator = RemoteSimulatedActuator("https://lock.test", key, ca, session=HTTPFixture())
         transport = Mock()
@@ -306,8 +349,19 @@ class LockSimulatorTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             actuator.set_state("LOCKED")
-        with self.assertRaises(ValueError):
-            RemoteSimulatedActuator("http://lock.test", key, ca)
+        for invalid in (
+            "http://lock.test",
+            "https://lock.test:",
+            "https://@lock.test",
+            "https://lock.test?",
+            "https://lock.test:65536",
+        ):
+            with self.assertRaises(ValueError):
+                RemoteSimulatedActuator(invalid, key, ca)
+        actuator.http = Mock()
+        actuator.http.post.return_value = streamed(200, b" " * 4097)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            actuator.read_state()
 
     def test_lost_simulator_response_recovers_original_receipt_after_relock_and_restart(self):
         sys.path.insert(0, str(ROOT / "apps/device"))
@@ -319,23 +373,21 @@ class LockSimulatorTests(unittest.TestCase):
         store = service.StateStore(self.path, lambda: clock[0])
         app = service.create_app(self.secret, self.path, clock=lambda: clock[0])
         with app.test_client() as client:
-            available = [False]
+            unavailable = {"/receipt", "/receipt/confirm"}
             paths = []
 
             class HTTPFixture:
                 def post(self, url, *, data, headers, **kwargs):
                     path = url.removeprefix("https://lock.test")
                     paths.append(path)
-                    if path == "/receipt" and not available[0]:
+                    if path == "/receipt" and paths.count(path) == 1:
                         raise TimeoutError()
+                    if path in unavailable:
+                        return streamed(404)
                     response = client.post(path, data=data, headers=headers)
                     if path == "/commands":
                         raise TimeoutError("lost after execution")
-                    return SimpleNamespace(
-                        status_code=response.status_code,
-                        content=response.data,
-                        json=response.get_json,
-                    )
+                    return streamed(response.status_code, response.data)
 
             key, ca = (Path(self.directory.name) / name for name in ("key", "ca"))
             key.write_text(self.secret)
@@ -358,11 +410,15 @@ class LockSimulatorTests(unittest.TestCase):
                 clock[0] += 2 * 86400
                 store.execute(dict(id="b" * 32, target_status="LOCKED", expires_at=clock[0] + 30))
                 self.assertIsNotNone(store.receipt(command["id"]))
-                available[0] = True
                 transport.sync_lock.return_value = {"command": None}
                 CommandExecutor(transport, actuator, journal, lambda: clock[0]).run_once()
+                transport.acknowledge_command.assert_not_called()
+                unavailable.remove("/receipt")
+                CommandExecutor(transport, actuator, journal, lambda: clock[0]).run_once()
+                unavailable.remove("/receipt/confirm")
+                CommandExecutor(transport, actuator, journal, lambda: clock[0]).run_once()
             self.assertEqual(paths.count("/commands"), 1)
-            self.assertEqual(paths.count("/receipt/confirm"), 1)
+            self.assertEqual(paths.count("/receipt/confirm"), 2)
             self.assertEqual(store.read()["command_count"], 2)
             transport.acknowledge_command.assert_called_once_with(
                 command["id"],
@@ -372,6 +428,35 @@ class LockSimulatorTests(unittest.TestCase):
                 execution_mode="SIMULATED",
                 executed_at=executed_at,
             )
+
+    def test_direct_replay_of_legacy_receipt_cannot_confirm_execution(self):
+        sys.path.insert(0, str(ROOT / "apps/device"))
+        from command_executor import CommandExecutor
+
+        store = service.StateStore(self.path, clock=lambda: self.now)
+        command = self.command()
+        store.execute(command)
+        with store.connect() as db, db:
+            db.execute("UPDATE commands SET executed_at=NULL WHERE id=?", (command["id"],))
+
+        class Simulator:
+            execution_mode = "SIMULATED"
+
+            def execute_command(self, command):
+                return store.execute(command)
+
+        transport = Mock()
+        transport.sync_lock.return_value = {"command": command}
+        journal = self.path.with_name("device.db")
+        CommandExecutor(transport, Simulator(), journal, clock=lambda: self.now).run_once()
+        transport.acknowledge_command.assert_called_once_with(
+            command["id"],
+            "unconfirmed",
+            "UNLOCKED",
+            failure_reason="COMMAND_INTERRUPTED",
+            execution_mode="SIMULATED",
+        )
+        self.assertEqual(store.read()["command_count"], 1)
 
     def test_unknown_legacy_receipt_or_missing_history_is_never_a_definite_failure(self):
         sys.path.insert(0, str(ROOT / "apps/device"))

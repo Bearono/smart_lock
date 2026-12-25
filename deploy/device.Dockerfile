@@ -13,7 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=dlib-builder /wheels /wheels
 RUN pip install --no-cache-dir --no-index /wheels/*.whl && rm -rf /wheels
 RUN pip install --no-cache-dir setuptools==84.2.1 wheel==0.46.2
-RUN pip install --no-cache-dir --no-build-isolation numpy==1.26.4 opencv-python-headless==4.11.0.86 Pillow==13.0.0 Flask==3.1.3 requests==2.34.2 urllib3==2.8.0 certifi==2026.10.23 Werkzeug==3.1.9 cryptography==50.0.1 spake2==0.9 gunicorn==26.2.0 face-recognition-models==0.3.0 click==8.5.0
+RUN pip install --no-cache-dir --no-build-isolation numpy==1.26.4 opencv-python-headless==4.11.0.86 Flask==3.1.3 requests==2.34.2 urllib3==2.8.0 certifi==2026.10.23 Werkzeug==3.1.9 cryptography==50.0.1 spake2==0.9 gunicorn==26.2.0 face-recognition-models==0.3.0 click==8.5.0
 RUN groupadd -g 10001 smartlock && useradd -u 10001 -g smartlock smartlock && mkdir /data && chown smartlock:smartlock /data
 WORKDIR /app
 COPY packages/smartlock_protocol /opt/smartlock_protocol

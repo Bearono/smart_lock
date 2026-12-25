@@ -9,9 +9,10 @@ from tempfile import TemporaryDirectory
 import sys
 import time
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 import requests
-from PIL import Image
+import cv2
+import numpy as np
 from flask_jwt_extended import create_access_token
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,7 +21,46 @@ from app.models import User, Device, AccessLog, MediaAsset, MFACredential, Secur
 from smartlock_protocol.v3 import Client, Envelope, Session, VERSION
 
 
+def camera_response(payload, status=200):
+    response = requests.Response()
+    response.status_code = status
+    response.raw = BytesIO(json.dumps(payload).encode())
+    return response
+
+
 class HomeContractsTests(unittest.TestCase):
+    def test_reencoded_images_keep_color_and_dimensions_without_trailing_metadata(self):
+        from app.media_ingest import reencode_snapshot
+
+        frame = np.full((10, 15, 3), (32, 16, 220), np.uint8)
+        for kind in (".png", ".jpg"):
+            ok, encoded = cv2.imencode(kind, frame)
+            self.assertTrue(ok)
+            raw = reencode_snapshot(encoded.tobytes() + b"private-metadata")
+            self.assertEqual(raw[:2], b"\xff\xd8")
+            self.assertNotIn(b"private-metadata", raw)
+            decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(decoded.shape, frame.shape)
+            np.testing.assert_allclose(decoded, frame, atol=4)
+
+    def test_unsupported_or_oversize_snapshots_never_reach_the_decoder(self):
+        from app.media_ingest import reencode_snapshot
+
+        with patch("app.media_ingest.cv2.imdecode") as decode:
+            for raw in (b"", b"GIF89a", b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n"):
+                with self.assertRaises(ValueError):
+                    reencode_snapshot(raw)
+            for kind in (".png", ".jpg"):
+                ok, encoded = cv2.imencode(kind, np.zeros((2000, 2001), dtype=np.uint8))
+                self.assertTrue(ok)
+                with self.assertRaisesRegex(ValueError, "dimensions"):
+                    reencode_snapshot(encoded.tobytes())
+                ok, small = cv2.imencode(kind, np.zeros((10, 10), dtype=np.uint8))
+                self.assertTrue(ok)
+                with self.assertRaisesRegex(ValueError, "Incomplete"):
+                    reencode_snapshot(small.tobytes()[:-1])
+            decode.assert_not_called()
+
     def test_handshake_rejects_non_object_json(self):
         for endpoint in ("start", "confirm"):
             for body in ([1], "invalid", 12, True):
@@ -143,12 +183,8 @@ class HomeContractsTests(unittest.TestCase):
             with self.app.app_context():
                 db.session.add(MediaAsset(filename=filename, device_id="test_device"))
                 db.session.commit()
-            return Mock(
-                status_code=200,
-                json=lambda: {
-                    "status": "image_sent",
-                    "info": {"snapshot": "/api/media/" + filename},
-                },
+            return camera_response(
+                {"status": "image_sent", "info": {"snapshot": "/api/media/" + filename}}
             )
 
         with patch("app.routes.video.requests.post", side_effect=upload) as dispatch:
@@ -178,12 +214,8 @@ class HomeContractsTests(unittest.TestCase):
             )
             db.session.commit()
         for filename in ("missing.jpg", "foreign.jpg", "old.jpg"):
-            reply = Mock(
-                status_code=200,
-                json=lambda: {
-                    "status": "image_sent",
-                    "info": {"snapshot": "/api/media/" + filename},
-                },
+            reply = camera_response(
+                {"status": "image_sent", "info": {"snapshot": "/api/media/" + filename}}
             )
             with patch("app.routes.video.requests.post", return_value=reply):
                 result = self.client.post(
@@ -199,20 +231,18 @@ class HomeContractsTests(unittest.TestCase):
         from app.media_ingest import save_snapshot_image
 
         self.provision_camera()
-        image = BytesIO()
-        Image.new("RGB", (12, 8), (34, 56, 78)).save(image, format="JPEG")
+        ok, image = cv2.imencode(".jpg", np.full((8, 12, 3), (78, 56, 34), np.uint8))
+        self.assertTrue(ok)
 
         def upload(url, **kwargs):
             self.assertEqual(url, "https://camera.invalid/diagnostics/capture")
             self.assertFalse(kwargs["allow_redirects"])
             with self.app.app_context():
                 path = save_snapshot_image(
-                    base64.b64encode(image.getvalue()).decode(), device_id="test_device"
+                    base64.b64encode(image).decode(), device_id="test_device"
                 )
                 db.session.commit()
-            return Mock(
-                status_code=200, json=lambda: {"status": "image_sent", "info": {"snapshot": path}}
-            )
+            return camera_response({"status": "image_sent", "info": {"snapshot": path}})
 
         with (
             self.app.app_context(),
@@ -224,19 +254,35 @@ class HomeContractsTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             reply = json.loads(result.output)
             data = base64.b64decode(reply["image64"], validate=True)
-            self.assertEqual(Image.open(BytesIO(data)).size, (12, 8))
+            self.assertEqual(
+                cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR).shape, (8, 12, 3)
+            )
             filename = reply["snapshot"].rsplit("/", 1)[1]
             self.assertNotEqual(db.session.get(MediaAsset, filename).encrypted_content, data)
             self.assertFalse((Path(self.app.config["UPLOAD_FOLDER"]) / filename).exists())
         result = self.client.get(reply["snapshot"], headers=self.headers["operator"])
         self.assertEqual(result.data, data)
 
+    def test_camera_replies_are_limited_during_download_and_closed_on_failure(self):
+        self.provision_camera()
+        response = camera_response({"padding": "x" * 65536})
+        stream = response.raw
+        with patch("app.camera_capture.requests.post", return_value=response) as dispatch:
+            result = self.client.post(
+                "/api/video/capture",
+                json={"device_id": "test_device"},
+                headers=self.headers["operator"],
+            )
+        self.assertEqual(result.status_code, 502)
+        self.assertTrue(dispatch.call_args.kwargs["stream"])
+        self.assertTrue(stream.closed)
+
     def test_capture_timeout_and_invalid_reply_do_not_retry(self):
         self.provision_camera()
         for side_effect, reply, status in (
             (requests.Timeout(), None, 504),
-            (None, Mock(status_code=302), 502),
-            (None, Mock(status_code=200, json=lambda: []), 502),
+            (None, camera_response({}, 302), 502),
+            (None, camera_response([]), 502),
         ):
             with patch(
                 "app.routes.video.requests.post", side_effect=side_effect, return_value=reply

@@ -27,7 +27,7 @@ def capture_candidate(feed, username):
     def sample(image):
         detector = _get_detector()
         faces = detector.detect(image)
-        if len(faces) != 1 or not score_frame(image, detector) >= 0.80:
+        if len(faces) != 1 or not score_frame(image, detector, faces=faces) >= 0.80:
             return None
         values = compute_embeddings(image, faces)
         return normalize(values[0]["embedding"]) if len(values) == 1 else None
@@ -73,6 +73,12 @@ def register_enrollment(app, camera_feed, entry_gate, transmitter):
 
     staged = {}
 
+    def enrollment_active():
+        # Called while the enrollment gate is held, including from the entry loop.
+        if staged and time.monotonic() >= staged["deadline"]:
+            staged.clear()
+        return bool(staged)
+
     def reply(revision):
         response = jsonify(attempt=request.json["attempt"], revision=revision)
         response.headers["X-Enrollment-Proof"] = signature(
@@ -103,8 +109,7 @@ def register_enrollment(app, camera_feed, entry_gate, transmitter):
         if not entry_gate.acquire(timeout=2):
             return jsonify(msg="Camera is busy"), 409
         try:
-            if staged and staged["deadline"] < time.monotonic():
-                staged.clear()
+            enrollment_active()
             if operation == "prepare":
                 if staged:
                     if staged["attempt"] == attempt and staged["username"] == username:
@@ -154,4 +159,4 @@ def register_enrollment(app, camera_feed, entry_gate, transmitter):
             partial(handle, operation),
             methods=["POST"],
         )
-    return lambda: staged.get("deadline", 0) >= time.monotonic()
+    return enrollment_active

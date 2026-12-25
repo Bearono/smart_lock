@@ -19,7 +19,7 @@ const summary = useResource(
     return {
       data: {
         pending: pending.data.length as number,
-        doors: doors.data as Device[],
+        doors: doors.data,
         enroll: enroll.data.items.filter((item) =>
           ['requested', 'activating'].includes(item.status)
         ),

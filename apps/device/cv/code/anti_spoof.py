@@ -13,11 +13,11 @@ import numpy as np
 try:
     from .paths import models_dir
     from .resource_guard import serialized_inference
-    from .model_manifest import PAD_DETECTOR_MODELS, verify_model_files
+    from .model_manifest import PAD_DETECTOR_MODELS, model_inputs, verify_model_files
 except ImportError:
     from paths import models_dir
     from resource_guard import serialized_inference
-    from model_manifest import PAD_DETECTOR_MODELS, verify_model_files
+    from model_manifest import PAD_DETECTOR_MODELS, model_inputs, verify_model_files
 
 MODEL_SHA256 = "b5156dece1bdc64a6806d037a783a2e3db178fb054aa71c6518992de68d5b841"
 _network = None
@@ -41,7 +41,9 @@ def _pad_box(image, directory):
     global _detector, _detector_path
     if _detector is None or _detector_path != str(directory):
         _detector = cv2.dnn.readNetFromCaffe(
-            str(directory / "pad-retinaface.prototxt"), str(directory / "pad-retinaface.caffemodel")
+            *model_inputs(
+                directory / "pad-retinaface.prototxt", directory / "pad-retinaface.caffemodel"
+            )
         )
         _detector_path = str(directory)
     h, w = image.shape[:2]
@@ -63,7 +65,7 @@ def _pad_box(image, directory):
     right, bottom = x + int(right - left + 1), y + int(bottom - top + 1)
     if not 0 <= x < right < w or not 0 <= y < bottom < h:
         return None
-    return dict(zip(("x1", "y1", "x2", "y2"), (x, y, right, bottom)))
+    return {"x1": x, "y1": y, "x2": right, "y2": bottom}
 
 
 def _same_face(first, second):
@@ -105,9 +107,10 @@ def crop_patch(image, box):
 
 
 @serialized_inference
-def score_frame(image, detector):
+def score_frame(image, detector, *, faces=None):
     global _network, _model_path
-    faces = detector.detect(image)
+    if faces is None:
+        faces = detector.detect(image)
     if len(faces) != 1:
         return 0.0
     path = verify_pad_model()
@@ -115,7 +118,7 @@ def score_frame(image, detector):
     if box is None or not _same_face(faces[0]["box"], box):
         return 0.0
     if _network is None or _model_path != str(path):
-        _network = cv2.dnn.readNetFromONNX(str(path))
+        _network = cv2.dnn.readNetFromONNX(*model_inputs(path))
         _model_path = str(path)
     patch = crop_patch(image, box)
     _network.setInput(cv2.dnn.blobFromImage(patch, scalefactor=1.0, swapRB=False, crop=False))

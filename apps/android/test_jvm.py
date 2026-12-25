@@ -29,6 +29,8 @@ def main():
     subprocess.run(
         [
             str(args.jdk / ("bin/javac" + suffix)),
+            "-Xlint:all",
+            "-Werror",
             "--release",
             "17",
             "-encoding",

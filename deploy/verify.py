@@ -61,6 +61,8 @@ def commands(output):
             [
                 sys.executable,
                 "-B",
+                "-W",
+                "error",
                 "-m",
                 "unittest",
                 "discover",

@@ -4,6 +4,7 @@ export interface DoorGrant {
   device_id: string
   display_name: string | null
   granted: boolean
+  locked?: boolean
   enabled?: boolean
   enrolled: boolean
   enrollment_status: string

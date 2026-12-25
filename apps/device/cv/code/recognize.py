@@ -15,10 +15,10 @@ except ImportError:
 from typing import Tuple, Optional, Dict
 
 try:
-    from .paths import templates_dir as configured_templates_dir
+    from .paths import models_dir, templates_dir as configured_templates_dir
     from .template_store import load_templates
 except ImportError:
-    from paths import templates_dir as configured_templates_dir
+    from paths import models_dir, templates_dir as configured_templates_dir
     from template_store import load_templates
 
 try:
@@ -61,11 +61,11 @@ def _read_image(image_path: str) -> Optional[np.ndarray]:
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
-def _load_templates(templates_dir: str = None) -> Dict[str, np.ndarray]:
+def _load_templates(templates_dir: str | None = None) -> Dict[str, np.ndarray]:
     return load_templates(templates_dir)
 
 
-def _get_templates(templates_dir: str = None) -> Dict[str, np.ndarray]:
+def _get_templates(templates_dir: str | None = None) -> Dict[str, np.ndarray]:
     global _templates_cache, _templates_cache_path
     directory = str(Path(templates_dir or configured_templates_dir()).resolve())
     if _templates_cache is None or _templates_cache_path != directory:
@@ -77,8 +77,13 @@ def _get_templates(templates_dir: str = None) -> Dict[str, np.ndarray]:
 def _get_detector(conf_threshold: float = 0.5) -> DnnFaceDetector:
     """获取检测器（带缓存）"""
     global _detector_cache
-    if _detector_cache is None:
-        _detector_cache = DnnFaceDetector(conf_threshold=conf_threshold)
+    directory = str(models_dir().resolve())
+    if (
+        _detector_cache is None
+        or _detector_cache.conf_threshold != conf_threshold
+        or _detector_cache.model_dir != directory
+    ):
+        _detector_cache = DnnFaceDetector(model_dir=directory, conf_threshold=conf_threshold)
     return _detector_cache
 
 
@@ -91,26 +96,36 @@ def face_count(image):
 def recognize_entry_frame(image):
     from enrollment import template_revision
 
-    identity, similarity, liveness = recognize_with_pad(image)
+    count, identity, similarity, liveness = analyze_frame(image)
+    if count != 1:
+        return {"reason": "MULTIPLE_FACES" if count else "FACE_MISSING"}
     revision = template_revision(_get_templates()[identity]) if identity else None
-    return identity, similarity, liveness, revision
+    return dict(username=identity, similarity=similarity, liveness=liveness, revision=revision)
 
 
 @serialized_inference
-def recognize_with_pad(image: np.ndarray):
-    """Identity and presentation evidence from one frame under the same inference lock."""
+def analyze_frame(image: np.ndarray):
+    """Reuse the identity detector for this frame only. PAD still verifies its own box."""
     try:
         from .anti_spoof import score_frame
     except ImportError:
         from anti_spoof import score_frame
-    identity, confidence = recognize(image)
-    return identity, confidence, score_frame(image, _get_detector())
+    detector = _get_detector()
+    faces = detector.detect(image)
+    if len(faces) != 1:
+        return len(faces), None, 0.0, 0.0
+    identity, confidence = _match_face(image, faces[0], _get_templates())
+    return 1, identity, confidence, score_frame(image, detector, faces=faces)
+
+
+def recognize_with_pad(image: np.ndarray):
+    return analyze_frame(image)[1:]
 
 
 @serialized_inference
 def recognize(
     image: np.ndarray,
-    templates_dir: str = None,
+    templates_dir: str | None = None,
     conf_threshold: float = 0.5,
     margin_ratio: float = 0.2,
     match_threshold: float = 0.90,
@@ -128,9 +143,12 @@ def recognize(
     if len(faces) != 1:
         return None, 0.0
 
-    # Authentication accepts exactly one detected face.
-    best_face = faces[0]
+    return _match_face(image, faces[0], templates, margin_ratio, match_threshold)
 
+
+def _match_face(image, best_face, templates, margin_ratio=0.2, match_threshold=0.90):
+    if not templates:
+        return None, 0.0
     # 3. 提取 embedding
     embeddings_result = compute_embeddings(image, [best_face], margin_ratio=margin_ratio)
 
@@ -164,23 +182,21 @@ def recognize(
 
 def recognize_from_path(
     image_path: str,
-    templates_dir: str = None,
+    templates_dir: str | None = None,
     conf_threshold: float = 0.5,
     margin_ratio: float = 0.2,
     match_threshold: float = 0.90,
 ) -> Tuple[Optional[str], float]:
-    if templates_dir is None:
-        templates_dir = str(configured_templates_dir())
     """
     从图片文件路径进行识别
-    
+
     Args:
         image_path: 图片文件路径
         templates_dir: 模板文件目录
         conf_threshold: 人脸检测置信度阈值
         margin_ratio: 裁剪时的 margin 比例
         match_threshold: 身份匹配阈值（余弦相似度）
-    
+
     Returns:
         (user_id, confidence)
     """
@@ -198,7 +214,7 @@ def recognize_from_path(
 
 
 @serialized_inference
-def reload_templates(templates_dir: str = None):
+def reload_templates(templates_dir: str | None = None):
     """重新加载模板库（当模板文件更新后调用）"""
     global _templates_cache
     if templates_dir is None:

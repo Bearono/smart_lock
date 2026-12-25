@@ -113,7 +113,7 @@ class AutomaticEntryTests(unittest.TestCase):
         self.assertEqual(result["status"], "pending")
         command = self.post("/api/lock/sync", {})["command"]
         self.assertEqual(command["id"], result["command_id"])
-        self.post(
+        decision = self.post(
             "/api/lock/ack",
             dict(
                 command_id=command["id"],
@@ -123,6 +123,8 @@ class AutomaticEntryTests(unittest.TestCase):
             ),
             signed=False,
         )
+        self.assertEqual(decision["command_id"], command["id"])
+        self.assertIs(decision["receipt_accepted"], True)
         recovered = self.submit(challenge)
         self.assertEqual(
             (recovered["status"], recovered["execution_mode"]), ("executed", "SIMULATED")
@@ -130,6 +132,60 @@ class AutomaticEntryTests(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(DoorCommand.query.count(), 1)
             self.assertEqual(MediaAsset.query.count(), 0)
+
+    def test_rejected_receipts_identify_the_command_without_changing_its_outcome(self):
+        command_id = self.submit(self.challenge())["command_id"]
+        for identity, status, instant, code in (
+            (command_id, "LOCKED", None, 400),
+            (command_id, "UNLOCKED", 10**400, 400),
+            ("0" * 32, "UNLOCKED", None, 404),
+        ):
+            data = dict(
+                command_id=identity, status="executed", reported_status=status, executed_at=instant
+            )
+            packet = Envelope.seal(self.session, data, endpoint="/api/lock/ack")
+            reply = self.app.test_client().post("/api/lock/ack", json=packet)
+            self.assertEqual(reply.status_code, code)
+            self.assertEqual(reply.json["command_id"], identity)
+            self.assertIs(reply.json["receipt_accepted"], False)
+        self.assertEqual(self.post("/api/lock/sync", {})["command"]["id"], command_id)
+
+    def test_history_query_count_is_independent_of_page_size(self):
+        from flask_jwt_extended import create_access_token
+        from sqlalchemy import event
+
+        commands = [self.submit(self.challenge())["command_id"] for _ in range(5)]
+        self.submit(self.challenge(), username=None)
+        with self.app.app_context():
+            token = create_access_token(
+                identity="resident", additional_claims={"auth_version": 0, "assurance": "password"}
+            )
+            engine = db.engine
+
+        def history(size):
+            statements = []
+
+            def observe(conn, cursor, statement, parameters, context, executemany):
+                statements.append(statement)
+
+            event.listen(engine, "before_cursor_execute", observe)
+            try:
+                reply = self.app.test_client().get(
+                    f"/api/resident/entries?per_page={size}",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            finally:
+                event.remove(engine, "before_cursor_execute", observe)
+            self.assertEqual(reply.status_code, 200)
+            self.assertEqual(reply.json["total"], len(commands))
+            return reply.json["items"], len(statements)
+
+        first, small_count = history(1)
+        page, full_count = history(10)
+        self.assertEqual(first, page[:1])
+        self.assertEqual([row["command_id"] for row in page], commands[::-1])
+        self.assertEqual([row["status"] for row in page], ["pending"] + ["superseded"] * 4)
+        self.assertEqual(full_count, small_count)
 
     def test_late_receipt_records_timely_execution_even_after_expiry_and_relock(self):
         from unittest.mock import patch
@@ -200,6 +256,15 @@ class AutomaticEntryTests(unittest.TestCase):
                 self.assertEqual((old.status, old.receipt_status), (prior, "executed"))
                 if prior == "superseded":
                     self.assertEqual(newer.status, "pending")
+
+    def test_new_entry_preserves_an_unpolled_expiry(self):
+        previous = self.submit(self.challenge())["command_id"]
+        with self.app.app_context():
+            db.session.get(DoorCommand, previous).expires_at = time.time() - 1
+            db.session.commit()
+        self.assertEqual(self.submit(self.challenge())["status"], "pending")
+        with self.app.app_context():
+            self.assertEqual(db.session.get(DoorCommand, previous).status, "expired")
 
     def test_repeated_security_denials_create_one_alarm_and_outbox(self):
         from app.models import AlarmLog, AlarmDelivery

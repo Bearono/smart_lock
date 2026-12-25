@@ -31,7 +31,7 @@ jobs:
       - run: ruff format --check apps packages deploy manage.py
       - run: python deploy/verify_protocol_package.py --output /tmp/protocol-wheel
       - run: python deploy/audit_dependencies.py --output /tmp/dependency-audit.json
-      - run: python -B -m unittest discover -s apps/api/tests -p 'test_*.py' -v
+      - run: python -B -W error -m unittest discover -s apps/api/tests -p 'test_*.py' -v
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -141,7 +141,7 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: test "$(docker image inspect smart-lock-device:ci --format '{{.Architecture}}')" = "$EXPECTED_ARCH"
       - run: docker run --rm --network none --read-only --tmpfs /tmp smart-lock-device:ci python /app/device_smoke.py
-      - run: docker run --rm --network none --read-only --tmpfs /tmp smart-lock-device:ci python -B -m unittest discover -s /app/tests -v
+      - run: docker run --rm --network none --read-only --tmpfs /tmp smart-lock-device:ci python -B -W error -m unittest discover -s /app/tests -v
   lock-simulator:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

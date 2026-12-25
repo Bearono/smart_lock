@@ -7,13 +7,42 @@ from threading import RLock
 import requests
 from requests import HTTPError
 
+from smartlock_protocol.transport import service_origin
 from smartlock_protocol.v2 import SecureResponse
 from smartlock_protocol.v3 import Envelope as SecureEnvelope, Client as Spake2Client
+
+if __package__:
+    from .command_executor import ReceiptRejected
+else:
+    from command_executor import ReceiptRejected
+
+
+def _check_receipt_response(command_id, response, payload):
+    """Accept only a decision on this receipt, including during a rolling upgrade."""
+    matches = payload.get("command_id") == command_id
+    if (
+        response.status_code in (400, 404, 409)
+        and matches
+        and payload.get("receipt_accepted") is False
+    ):
+        raise ReceiptRejected(response.status_code)
+    response.raise_for_status()
+    if response.status_code == 200:
+        if matches and payload.get("receipt_accepted") is True:
+            return
+        # Earlier API versions returned only these two success messages.
+        if payload in (
+            {"msg": "Acknowledgement recorded"},
+            {"msg": "Acknowledgement already recorded"},
+        ):
+            return
+    raise ValueError("Missing or mismatched command acknowledgement")
 
 
 class NetworkTransmitter:
     def __init__(self, remote_url, device_id=None, device_password=None):
-        self.remote_url = remote_url.rstrip("/")
+        production = os.getenv("SMART_LOCK_ENV") == "production"
+        self.remote_url = service_origin(remote_url, https_only=production).geturl().rstrip("/")
         self.device_id = device_id or os.getenv("SMART_LOCK_DEVICE_ID", "door_01")
         self.device_password = device_password or os.getenv(
             "SMART_LOCK_DEVICE_PASSWORD",
@@ -23,9 +52,7 @@ class NetworkTransmitter:
             self.device_password = (
                 Path(os.environ["SMART_LOCK_DEVICE_PASSWORD_FILE"]).read_text().strip()
             )
-        if os.getenv("SMART_LOCK_ENV") == "production":
-            if not self.remote_url.startswith("https://"):
-                raise ValueError("Production device requires a verified HTTPS backend")
+        if production:
             if (
                 len(self.device_password.encode()) < 32
                 or self.device_password == "ChangeMe-Spake2-Device-Password"
@@ -76,9 +103,9 @@ class NetworkTransmitter:
             response = self._post(endpoint, packet)
             try:
                 payload = response.json()
-            except ValueError:
+            except ValueError as exc:
                 response.raise_for_status()
-                raise ValueError("Backend returned invalid JSON")
+                raise ValueError("Backend returned invalid JSON") from exc
             if not isinstance(payload, dict):
                 raise ValueError("Backend returned a non-object response")
             # Only this rejection guarantees the business operation was not executed.
@@ -91,7 +118,10 @@ class NetworkTransmitter:
                     if self.security_session is session:
                         self.security_session = None
                 continue
-            response.raise_for_status()
+            if endpoint == "/api/lock/ack":
+                _check_receipt_response(data_dict["command_id"], response, payload)
+            else:
+                response.raise_for_status()
             if payload.get("status") == "error":
                 raise ValueError(payload.get("msg") or "Backend rejected secure request")
             if endpoint in (

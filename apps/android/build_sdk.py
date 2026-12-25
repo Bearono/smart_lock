@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -16,6 +17,37 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 ANDROID = "http://schemas.android.com/apk/res/android"
 ET.register_namespace("android", ANDROID)
+
+
+def validate_endpoint(value):
+    """Reject origins that the mobile client cannot use before packaging resources."""
+    invalid = "Endpoint must be a credential-free HTTPS origin"
+    if len(value) > 512 or re.search(r"[\s\x00-\x1f\x7f\\?#%]", value):
+        raise ValueError(invalid)
+    origin = urlsplit(value)
+    host = origin.hostname
+    if (
+        origin.scheme != "https"
+        or not host
+        or not origin.netloc.isascii()
+        or origin.username is not None
+        or origin.netloc.endswith(":")
+        or origin.path not in ("", "/")
+        or origin.port == 0
+    ):
+        raise ValueError(invalid)
+    if ":" in host:
+        ipaddress.IPv6Address(host)
+        host = f"[{host}]"
+    elif re.fullmatch(r"[0-9.]+", host):
+        ipaddress.IPv4Address(host)
+    elif not all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+        for part in host.removesuffix(".").split(".")
+    ):
+        raise ValueError(invalid)
+    port = f":{origin.port}" if origin.port not in (None, 443) else ""
+    return f"https://{host}{port}"
 
 
 def main():
@@ -50,20 +82,7 @@ def main():
     elif args.keystore or args.key_alias:
         parser.error("Distribution signing options require --release")
     if args.endpoint:
-        origin = urlsplit(args.endpoint)
-        if (
-            origin.scheme != "https"
-            or not origin.hostname
-            or origin.username
-            or origin.password
-            or origin.query
-            or origin.fragment
-            or origin.path not in ("", "/")
-            or "\\" in args.endpoint
-            or origin.port == 0
-        ):
-            raise ValueError("Endpoint must be a credential-free HTTPS origin")
-        args.endpoint = args.endpoint.rstrip("/")
+        args.endpoint = validate_endpoint(args.endpoint)
     ca_bytes = None
     if args.ca_cert:
         ca_bytes = args.ca_cert.read_bytes()
@@ -148,7 +167,20 @@ def main():
     sources = sorted((ROOT / "app/src/main/java").rglob("*.java")) + sorted(
         generated.rglob("*.java")
     )
-    run(javac, "--release", "17", "-encoding", "UTF-8", "-cp", platform, "-d", classes, *sources)
+    run(
+        javac,
+        "-Xlint:all",
+        "-Werror",
+        "--release",
+        "17",
+        "-encoding",
+        "UTF-8",
+        "-cp",
+        platform,
+        "-d",
+        classes,
+        *sources,
+    )
     # Only this compilation's classes are included; removed source classes cannot leak from a prior build.
     expected_packages = {"org/smartlock/course"}
     class_files = sorted(classes.rglob("*.class"))

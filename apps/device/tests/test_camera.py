@@ -24,10 +24,12 @@ class CameraTests(unittest.TestCase):
         with self.assertLogs("live_camera", level="ERROR"):
             feed.start()
             try:
-                self.assertEqual(feed.next_after(1, timeout=4).image, "fresh")
+                self.assertEqual(feed.next_after(0, timeout=4).image, "fresh")
             finally:
                 feed.close()
         source.close.assert_called_once()
+        self.assertIsNone(feed.latest())
+        self.assertIsNone(feed.next_after(0))
 
     def test_explicit_csi_backend_never_falls_back_to_wrong_video_node(self):
         with patch.dict(os.environ, {"SMART_LOCK_CAMERA_BACKEND": "picamera2"}):

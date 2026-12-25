@@ -24,7 +24,7 @@
 
 | 方法和路径 | 权限与作用 |
 | --- | --- |
-| `GET /api/resident/overview` | 住户查询每扇门的启用状态 `enabled`、有效授权 `granted`、已确认模板 `enrolled` 和登记状态。 |
+| `GET /api/resident/overview` | 住户查询每扇门的启用状态 `enabled`、门权限 `granted`、设备认证锁定状态 `locked`、已确认模板 `enrolled` 和登记状态。 |
 | `POST /api/resident/enrollments` | 住户提交登记申请。首次可提交 `{}`，已分配或已有登记的门可指定 `device_id`。 |
 | `POST /api/resident/enrollments/cancel` | 住户撤回本人的待处理申请，提交 `request_ref`。指定门的申请还须提交 `device_id`。 |
 | `GET /api/resident/entries` | 查询与本人账户关联的通行事件。支持 `device_id`、`page`、`per_page`。 |
@@ -45,6 +45,10 @@
 采集期间显示 `capturing`。设备已准备模板、后台尚未确认安装时显示 `activating`。管理员用原来的 `user_id`、`device_id` 和列表中的 `resume_attempt` 再次调用登记启动接口，确认同一轮激活。设备忙或网络中断时可以继续确认。设备明确报告暂存模板过期后，需重新采集。登记完成后仍须单独授权。
 
 管理员可以通过 `GET /api/mfa/status` 查看自己的认证器和历史设备绑定。对于已有设备绑定的账户，`POST /api/mfa/admin/device/unlock` 接收 `target_username`，清零该账户的设备认证失败计数并解除绑定锁定，门权限保持原状。`POST /api/mfa/verify/totp` 用于验证认证器，绑定确认时可携带 `credential_id`。`POST /api/mfa/unbind/totp` 要求新的 `code`，解除绑定后旧会话及派生授权失效。
+
+审批或驳回时可提交 `expected_status`，值为页面读取到的 `pending`、`approved` 或 `rejected`。状态不符时接口返回 409 和 `ACCOUNT_CHANGED`，客户端应刷新后再操作。重复提交相同决定不会再次撤权或修改审批时间。登记列表的 `user_id` 筛选须为单个正整数，格式无效时返回 400。
+
+门权限和认证锁定独立。住户即使已获授权，设备认证被锁定时也无法通过，需联系管理员解锁。
 
 ## 门口通行与门锁状态
 
@@ -79,7 +83,7 @@
 | `GET /api/face/logs` | 查询识别记录。可按 `device_id`、`passed` 筛选，支持 `page` 和 `per_page`。 |
 | `POST /api/trigger_alarm` | 管理员创建待处理告警并按配置安排邮件通知。可提交 `type`（1 至 50 个字符）和 `message`（最多 200 个字符）。 |
 | `GET /api/alarms` | 按 `status` 筛选，`page` 从 1 开始，`limit` 默认 10、上限 100。响应体为数组，响应头 `X-Total-Count` 给出符合条件的总条数。 |
-| `PATCH /api/alarms/{id}` | 提交 `status`，可选 `pending`、`resolved` 或 `ignored`。 |
+| `PATCH /api/alarms/{id}` | 提交 `status`，可选 `pending`、`resolved` 或 `ignored`。可附带原状态 `expected_status`，冲突时返回 409 和 `ALARM_CHANGED`。重新设为待处理时清空处理人和处理时间。 |
 | `GET /api/admin/security/evidence` | 读取运行配置、计数和离线验收摘要。`verification_status` 为 `passed` 时，报告通过且源码指纹与当前镜像一致。 |
 
 告警的处理状态和邮件投递状态为两个独立字段。`email_status` 为 `disabled` 表示入队时未配置邮件，`sent` 表示 SMTP 服务器接受了邮件。收件箱送达需要单独确认。
@@ -97,17 +101,21 @@
 
 访客页为一次操作生成 16 个随机字节，编码为 32 个小写十六进制字符作为 `exchange_id`。遇到 429 按 `Retry-After` 等待。当前页面重试时使用原兑换编号，在访客码仍有效的前提下取回预留额度对应的令牌或已受理的命令。已过期且未消费的短期令牌可在同一次兑换中续领。刷新或关闭页面会丢失内存中的兑换编号，换用新编号将申请另一次额度。省略该字段的旧客户端没有这项重试保证。
 
+访客命令最多有效 30 秒，且在访客授权到期时立即失效。提交结果不明确时，继续本次通行会优先用原令牌查询回执。令牌过期后仍可查询已受理的命令。查询结果包含命令编号 `id` 和设备编号 `device_id`。查询失败时保留原凭据，只有 404 响应明确给出 `NO_ACCEPTED_COMMAND` 或旧版等价消息时才继续原兑换流程。普通 404、回执缺失或设备编号不符时暂停提交。后台已通过 `UNLOCK_TOKEN_USED` 或旧版消息确认凭据用过后，本次操作只查询原回执。
+
 ## 设备通信与健康检查
 
 设备请求 `POST /api/security/spake2/start` 并通过 `POST /api/security/spake2/confirm` 完成双向密钥确认，再使用 v3 信封发送以下请求。信封将设备身份、会话、端点、方法、时间与唯一请求编号绑定。字段编码由[共享协议库](../../packages/smartlock_protocol/README.md)维护。
 
 | 方法和路径 | 业务内容 |
 | --- | --- |
-| `POST /api/device/heartbeat` | 设备上报电量、摄像头状态、锁状态、执行器能力和执行模式。 |
+| `POST /api/device/heartbeat` | 设备上报电量、摄像头状态、锁状态、执行器能力和执行模式。缺少摄像头或锁读数时相应状态为 `UNKNOWN`。执行器异常或不可用时不得上报确定的锁状态。 |
 | `POST /api/lock/sync` | 接收当前待执行命令。设备须核验响应与原请求的绑定。 |
 | `POST /api/lock/ack` | 提交 `command_id`、`status`、`reported_status`、`execution_mode`，以及与结果对应的 `executed_at` 和 `failure_reason`。 |
 | `POST /api/secure/upload` | 提交 Base64 编码的 `image`，后台校验图像、重新编码并加密保存。 |
 | `GET /api/security/session/{session_id}` | 查询设备通信会话状态。有效会话返回设备编号和到期时间，失效会话返回 404。 |
+
+后台对一条门锁回执作出处理决定后，响应会带回原 `command_id`、布尔值 `receipt_accepted` 和说明 `msg`。首次记录或重复提交相同回执时返回 200 和 `true`。回执内容无效、找不到该设备的命令或回执冲突时，分别返回 400、404 或 409 和 `false`。`receipt_accepted` 只表示后台是否收录回执，执行结果仍以 `receipt_status` 为准。
 
 后台的 `GET /health/live` 表示进程已运行，`GET /health/ready` 检查数据库结构。设备服务另有就绪检查，覆盖设备模型和模板。门口采集、执行与断线对账见[设备运行契约](device-protocol.md)。证书、备份与维护命令见[部署手册](../../deploy/README.md)。
 

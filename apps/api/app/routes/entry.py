@@ -1,13 +1,17 @@
 """Device-originated admission and role-scoped, metadata-only event listings."""
 
 import re
+import time
+
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 from smartlock_protocol.v2 import SecureResponse
 from smartlock_protocol.v3 import VERSION
+from sqlalchemy.orm import joinedload
 from werkzeug.exceptions import BadRequest, Unauthorized
 
 from app.entry_flow import EntryAttempt, finish_attempt, start_attempt
+from app.models import User
 from app.permissions import current_user
 from app.routes.admin import admin_required
 from app.secure_payload import decrypt_secure_payload
@@ -60,11 +64,24 @@ def entries(query):
     if device:
         query = query.filter_by(device_id=device)
     page, limit = pagination(request.args, default=20)
-    result = query.order_by(
-        EntryAttempt.created_at.desc(), EntryAttempt.attempt_id.desc()
-    ).paginate(page=page, per_page=limit, error_out=False)
+    result = (
+        query.options(
+            joinedload(EntryAttempt.user).load_only(User.username),
+            joinedload(EntryAttempt.command),
+        )
+        .order_by(
+            EntryAttempt.created_at.desc(),
+            EntryAttempt.attempt_id.desc(),
+            EntryAttempt.device_id.desc(),
+        )
+        .paginate(page=page, per_page=limit, error_out=False)
+    )
+    now = time.time()
     return jsonify(
-        items=[row.result() for row in result.items], total=result.total, page=page, per_page=limit
+        items=[row.result(now) for row in result.items],
+        total=result.total,
+        page=page,
+        per_page=limit,
     )
 
 

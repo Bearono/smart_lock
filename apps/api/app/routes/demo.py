@@ -1,11 +1,11 @@
 """Read-only, same-origin access to the latest device observation and camera frame."""
 
 from datetime import datetime, timezone
-import json
 import time
 
 from flask import Blueprint, Response, abort
 import requests
+from smartlock_protocol.transport import json_object, read_limited
 
 from app.device_commands import signed_command
 from app.extensions import db
@@ -31,12 +31,9 @@ def device_read(device_id, path, media_type, max_bytes):
                 or response.headers.get("Content-Type", "").split(";")[0] != media_type
             ):
                 abort(503, description="Device observation unavailable")
-            data = bytearray()
-            for chunk in response.iter_content(chunk_size=16384):
-                if len(data) + len(chunk) > max_bytes:
-                    abort(502, description="Device response too large")
-                data.extend(chunk)
-            return bytes(data), response.headers
+            return read_limited(response, max_bytes), response.headers
+    except ValueError:
+        abort(502, description="Invalid device response")
     except requests.RequestException:
         abort(503, description="Device unavailable")
 
@@ -44,7 +41,7 @@ def device_read(device_id, path, media_type, max_bytes):
 def fresh_time(value, max_age):
     try:
         instant = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         abort(502, description="Invalid device timestamp")
     if not -2 <= time.time() - instant <= max_age:
         abort(503, description="Device observation expired")
@@ -79,12 +76,11 @@ def preview(device_id):
 def observation(device_id):
     raw, _ = device_read(device_id, "/entry/status", "application/json", 4096)
     try:
-        state = json.loads(raw)
-    except (UnicodeDecodeError, ValueError):
+        state = json_object(raw)
+    except ValueError:
         abort(502)
     if (
-        not isinstance(state, dict)
-        or state.get("reported_status") not in ("LOCKED", "UNLOCKED", "UNKNOWN")
+        state.get("reported_status") not in ("LOCKED", "UNLOCKED", "UNKNOWN")
         or state.get("execution_mode") not in ("SIMULATED", "PHYSICAL", "UNKNOWN")
         or state.get("stage")
         not in (

@@ -4,7 +4,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 let helpers
 before(async () => {
-  helpers = await import('../src/features/door/commandStatus.js')
+  helpers = {
+    ...(await import('../src/features/door/commandStatus.js')),
+    ...(await import('../src/features/door/doorFlow.js'))
+  }
 })
 
 test('missing actuator receipt explains hardware boundary without reporting success', async () => {
@@ -37,6 +40,7 @@ function tracker(getCommand) {
     .replace(/^import .*$/gm, '')
     .replace('export default', 'return')
   const timers = [],
+    delays = [],
     events = []
   let now = 0
   const definition = new Function(
@@ -44,16 +48,26 @@ function tracker(getCommand) {
     'commandLabels',
     'normalizeCommandStatus',
     'commandDetail',
+    'retryDelay',
+    'matchesDevice',
     'setTimeout',
     'clearTimeout',
     'Date',
     script
   )(
-    { getCommand },
+    {
+      getCommand: async (id, signal) => {
+        const { data } = await getCommand(id, signal)
+        return { data: { id, ...data } }
+      }
+    },
     commandLabels,
     normalizeCommandStatus,
     commandDetail,
-    (fn) => {
+    helpers.retryDelay,
+    helpers.matchesDevice,
+    (fn, delay) => {
+      delays.push(delay)
       timers.push(fn)
       return timers.length
     },
@@ -70,6 +84,7 @@ function tracker(getCommand) {
   return {
     instance,
     timers,
+    delays,
     events,
     advance: (value) => {
       now = value
@@ -137,4 +152,53 @@ test('unreachable device status ends as unknown, never success or assumed expiry
   assert.equal(state.instance.status, 'unknown')
   assert.deepEqual(state.events, [['settled', 'unknown']])
   assert.equal(state.timers.length, 0)
+})
+
+test('a mismatched command receipt cannot confirm this door action', async () => {
+  const state = tracker(async () => ({
+    data: { id: 'other', status: 'executed', hardware_confirmed: true }
+  }))
+  state.instance.start()
+  await flush()
+  state.advance(45001)
+  await state.timers.shift()()
+  assert.deepEqual(state.events, [['settled', 'unknown']])
+})
+
+test('replacing and unmounting a tracker abort outstanding reads', async () => {
+  const signals = []
+  const state = tracker(async (_, signal) => {
+    signals.push(signal)
+    return { data: { status: 'pending' } }
+  })
+  state.instance.start()
+  state.instance.commandId = 'two'
+  state.instance.start()
+  state.unmount()
+  await flush()
+  assert.deepEqual(
+    signals.map((signal) => signal.aborted),
+    [true, true]
+  )
+  assert.equal(state.timers.length, 0)
+})
+
+test('malformed historical receipts cannot display successful execution', () => {
+  assert.equal(helpers.commandDetail({ status: 'revoked', receipt_status: ['executed'] }), '')
+  assert.equal(helpers.commandDetail({ status: 'failed', failure_reason: 'constructor' }), '')
+})
+
+test('polling respects the server retry delay and the observation deadline', async () => {
+  let calls = 0
+  const state = tracker(async () => {
+    calls++
+    throw { response: { status: 429, headers: { 'retry-after': '90' } } }
+  })
+  state.instance.start()
+  await flush()
+  assert.equal(state.delays[0], 45000)
+  state.advance(45000)
+  await state.timers.shift()()
+  assert.equal(calls, 1)
+  assert.equal(state.instance.status, 'unknown')
 })

@@ -30,8 +30,8 @@ def validate_username(username):
 
 def normalize(vector):
     data = np.asarray(vector)
-    if data.shape != (DIMENSION,) or not np.issubdtype(data.dtype, np.number):
-        raise ValueError("Template must contain exactly 128 numeric values")
+    if data.shape != (DIMENSION,) or data.dtype.kind not in "iuf":
+        raise ValueError("Template must contain exactly 128 real numeric values")
     data = data.astype(np.float32)
     if not np.isfinite(data).all():
         raise ValueError("Template contains non-finite values")
@@ -45,7 +45,11 @@ def read_template(path):
     path = Path(path)
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
         raise ValueError("Template must be a small regular NPY file")
-    return normalize(np.load(path, allow_pickle=False))
+    with path.open("rb") as stream:
+        if stream.read(6) != b"\x93NUMPY":
+            raise ValueError("Invalid NPY template")
+        stream.seek(0)
+        return normalize(np.load(stream, allow_pickle=False))
 
 
 def load_templates(directory=None):

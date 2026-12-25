@@ -25,7 +25,7 @@ class Actuator(Protocol):
     def read_state(self) -> str: ...
 
 
-def command_receipt(command, value, *, historical=False):
+def command_receipt(command, value):
     """Validate the actuator's immutable command observation, including older receipts."""
     if not isinstance(value, dict):
         raise ValueError("Invalid simulated command receipt")
@@ -39,21 +39,27 @@ def command_receipt(command, value, *, historical=False):
         or observed not in ("LOCKED", "UNLOCKED", "UNKNOWN")
         or (
             timestamp is not None
-            and (
-                type(timestamp) not in (int, float)
-                or not math.isfinite(timestamp)
-                or timestamp >= command["expires_at"]
-            )
+            and (type(timestamp) not in (int, float) or not 0 <= timestamp < command["expires_at"])
         )
     ):
         raise ValueError("Simulated command receipt mismatch")
-    if historical and timestamp is None:
+    # Legacy records lack an execution time. A feedback_lost receipt proves
+    # that the simulator processed the command, but not the bolt position.
+    if timestamp is None or observed == "UNKNOWN":
         return "unconfirmed", observed, "COMMAND_INTERRUPTED", None
     return status, observed, None if status == "executed" else "FEEDBACK_MISMATCH", timestamp
 
 
 class ActuatorUnavailableError(RuntimeError):
     pass
+
+
+class ReceiptRejected(Exception):
+    """The backend explicitly rejected this command's receipt."""
+
+    def __init__(self, status_code):
+        super().__init__(f"Command receipt rejected (HTTP {status_code})")
+        self.status_code = status_code
 
 
 class UnavailableActuator:
@@ -98,6 +104,18 @@ class CommandExecutor:
                     "ALTER TABLE executions ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'UNKNOWN'"
                 )
 
+            # The journal retains completed actions across restarts. Keep the
+            # three polling queues small even when the history is large.
+            connection.executescript("""
+                CREATE INDEX IF NOT EXISTS ix_execution_recovery ON executions(last_try, expires)
+                    WHERE status='executing' AND execution_mode='SIMULATED';
+                CREATE INDEX IF NOT EXISTS ix_execution_confirmation ON executions(last_try, expires)
+                    WHERE delivered=1 AND execution_mode='SIMULATED' AND sim_collected=0;
+                CREATE INDEX IF NOT EXISTS ix_execution_delivery ON executions(last_try, expires)
+                    WHERE delivered=0 AND status!='executing';
+                CREATE INDEX IF NOT EXISTS ix_execution_expiry ON executions(expires);
+            """)
+
     def _connect(self):
         # Autocommit makes every journal transition durable before external I/O.
         return closing(sqlite3.connect(self.path, timeout=5, isolation_level=None))
@@ -113,7 +131,7 @@ class CommandExecutor:
             or not isinstance(target, str)
             or target not in STATES
             or type(expires) not in (int, float)
-            or not math.isfinite(expires)
+            or (type(expires) is float and not math.isfinite(expires))
         ):
             raise ValueError("Invalid command fields")
         now = self.clock()
@@ -146,6 +164,9 @@ class CommandExecutor:
                     )
                 else:
                     self.actuator.set_state(target)
+                    # Once the driver returns, missing or late feedback cannot
+                    # distinguish an interrupted action from a completed one.
+                    status, reason = "unconfirmed", "COMMAND_INTERRUPTED"
                     reading = self.actuator.read_state()
                     observed = (
                         reading if isinstance(reading, str) and reading in STATES else "UNKNOWN"
@@ -153,10 +174,11 @@ class CommandExecutor:
                     feedback_at = self.clock()
                     if observed == target and feedback_at < expires:
                         status, reason, executed_at = "executed", None, feedback_at
-                    else:
-                        reason = "FEEDBACK_MISMATCH"
+                    elif observed in STATES and feedback_at < expires:
+                        status, reason = "failed", "FEEDBACK_MISMATCH"
         except ActuatorUnavailableError:
-            reason = "ACTUATOR_UNAVAILABLE"
+            if status != "unconfirmed":
+                reason = "ACTUATOR_UNAVAILABLE"
         except Exception:
             logger.exception("Command execution interrupted: %s", command_id)
             if getattr(type(self.actuator), "lookup_receipt", None) is not None:
@@ -191,7 +213,7 @@ class CommandExecutor:
             try:
                 receipt = lookup(self.actuator, command)
                 if receipt is not None:
-                    self._record(command_id, *command_receipt(command, receipt, historical=True))
+                    self._record(command_id, *command_receipt(command, receipt))
                 elif now >= expires:
                     self._record(command_id, "unconfirmed", "UNKNOWN", "COMMAND_INTERRUPTED", None)
             except Exception:
@@ -240,13 +262,9 @@ class CommandExecutor:
                     execution_mode=mode,
                     **({"executed_at": executed_at} if executed_at is not None else {}),
                 )
-            except Exception as exc:
-                response = getattr(exc, "response", None)
-                if response is None or response.status_code not in (400, 404, 409):
-                    logger.warning("Command receipt deferred: %s", command_id)
-                    continue
+            except ReceiptRejected as exc:
                 if (
-                    response.status_code == 409
+                    exc.status_code == 409
                     and status == "executed"
                     and executed_at is None
                     and now >= expires
@@ -261,8 +279,12 @@ class CommandExecutor:
                     continue
                 delivered = -1
                 logger.error(
-                    "Server rejected command receipt %s (HTTP %s)", command_id, response.status_code
+                    "Server rejected command receipt %s (HTTP %s)", command_id, exc.status_code
                 )
+            except Exception:
+                # Session setup and proxies can return the same HTTP codes as /ack.
+                logger.warning("Command receipt deferred: %s", command_id)
+                continue
             with self._connect() as connection:
                 connection.execute(
                     "UPDATE executions SET delivered=? WHERE id=?", (delivered, command_id)

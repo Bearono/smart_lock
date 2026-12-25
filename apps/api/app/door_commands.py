@@ -77,12 +77,20 @@ def refresh(command, now=None):
     return command
 
 
-def enqueue(device_id, target_status, user_id, guest_pass_id=None):
+def enqueue(device_id, target_status, user_id, *, guest_pass=None):
+    """Create a command only while its authority is live, after the caller's claim."""
     if target_status not in TARGET_STATES:
         raise ValueError("Invalid command target status")
     now = time.time()
+    expires = now + COMMAND_TTL_SECONDS
+    if guest_pass is not None:
+        # A device may poll just before the visit ends and actuate later.
+        expires = min(expires, guest_pass.valid_until.timestamp())
+        if expires <= now:
+            return None
     DoorCommand.query.filter_by(device_id=device_id, status="pending").update(
-        {"status": "superseded"}
+        {"status": db.case((DoorCommand.expires_at <= now, "expired"), else_="superseded")},
+        synchronize_session="fetch",
     )
     command = DoorCommand(
         id=uuid.uuid4().hex,
@@ -90,9 +98,9 @@ def enqueue(device_id, target_status, user_id, guest_pass_id=None):
         target_status=target_status,
         user_id=user_id,
         created_at=now,
-        expires_at=now + COMMAND_TTL_SECONDS,
+        expires_at=expires,
         status="pending",
-        guest_pass_id=guest_pass_id,
+        guest_pass_id=guest_pass.id if guest_pass is not None else None,
     )
     db.session.add(command)
     return command
@@ -148,7 +156,8 @@ def acknowledge(
     if status == "executed" and reported_status != command.target_status:
         return Acknowledgement("Sensor state does not confirm the command target", 400)
     if executed_at is not None and (
-        type(executed_at) not in (int, float) or not math.isfinite(executed_at)
+        type(executed_at) not in (int, float)
+        or (type(executed_at) is float and not math.isfinite(executed_at))
     ):
         return Acknowledgement("Invalid execution timestamp", 400)
     now = time.time()

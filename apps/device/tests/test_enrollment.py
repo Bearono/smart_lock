@@ -1,5 +1,6 @@
 """Hardware-free tests using real NumPy, filesystem and device inference boundaries."""
 
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -43,6 +44,7 @@ class EnrollmentTests(unittest.TestCase):
     def test_invalid_vectors_and_identity_paths_are_rejected(self):
         for vector in (
             np.ones(127),
+            np.ones(128, dtype=np.complex64),
             np.zeros(128),
             np.full(128, np.nan),
             np.full(128, np.inf),
@@ -131,6 +133,101 @@ class EnrollmentTests(unittest.TestCase):
         recognize._templates_cache = None
         self.assertEqual(set(recognize._get_templates(str(first))), {"alice"})
         self.assertEqual(set(recognize._get_templates(str(second))), {"bob"})
+
+    def test_single_detection_supplies_both_checks_on_the_same_frame(self):
+        import recognize
+
+        detector = Mock()
+        faces = [{"box": {"x1": 0, "y1": 0, "width": 30, "height": 30}}]
+        detector.detect.return_value = faces
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        with (
+            patch.object(recognize, "_get_detector", return_value=detector),
+            patch.object(recognize, "_get_templates", return_value={"alice": self.vector}),
+            patch.object(
+                recognize, "compute_embeddings", return_value=[{"embedding": self.vector}]
+            ) as embed,
+            patch("anti_spoof._pad_box", return_value=None) as pad_box,
+            patch("anti_spoof.verify_pad_model", return_value=self.directory / "fixture.onnx"),
+        ):
+            result = recognize.recognize_entry_frame(image)
+            detector.detect.assert_called_once_with(image)
+            pad_box.assert_called_once()
+            self.assertEqual(result["username"], "alice")
+            self.assertEqual(result["liveness"], 0.0)
+            for count, reason in [(2, "MULTIPLE_FACES"), (0, "FACE_MISSING")]:
+                detector.detect.return_value = faces * count
+                self.assertEqual(recognize.recognize_entry_frame(image), {"reason": reason})
+            embed.assert_called_once()
+            pad_box.assert_called_once()
+
+    def test_invalid_detector_and_template_outputs_fail_before_matching(self):
+        from face_detector import DnnFaceDetector
+
+        detector = DnnFaceDetector.__new__(DnnFaceDetector)
+        detector.conf_threshold = 0.5
+        detector.net = Mock()
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        for raw in [np.zeros((1, 1, 1, 6)), np.full((1, 1, 1, 7), np.nan), np.ones((1, 1, 1, 7))]:
+            detector.net.forward.return_value = raw
+            with self.assertRaises(ValueError):
+                detector.detect(image)
+        empty = self.directory / "template_empty.npy"
+        empty.touch()
+        with self.assertRaises(ValueError):
+            store.read_template(empty)
+
+    def test_detector_cache_tracks_requested_threshold_and_model_directory(self):
+        import recognize
+
+        with (
+            patch.object(recognize, "_detector_cache", None),
+            patch.object(
+                recognize,
+                "DnnFaceDetector",
+                side_effect=lambda **kwargs: Mock(**kwargs),
+            ) as build,
+        ):
+            first = recognize._get_detector(0.8)
+            self.assertIs(first, recognize._get_detector(0.8))
+            second = recognize._get_detector(0.5)
+            self.assertIsNot(first, second)
+            with patch.dict(os.environ, SMART_LOCK_MODELS_DIR=str(self.directory / "模型")):
+                third = recognize._get_detector(0.5)
+                self.assertIsNot(second, third)
+                self.assertEqual(third.model_dir, str((self.directory / "模型").resolve()))
+            self.assertEqual(build.call_count, 3)
+
+    def test_device_never_downloads_missing_production_models(self):
+        import face_detector
+
+        with (
+            patch.dict(os.environ, SMART_LOCK_ENV="production"),
+            patch("urllib.request.urlopen") as download,
+            self.assertRaisesRegex(RuntimeError, "preinstalled"),
+        ):
+            face_detector.DnnFaceDetector(model_dir=self.directory)
+        download.assert_not_called()
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_model_install_rejects_incomplete_files_and_allows_retry(self):
+        source = self.directory / "fixture"
+        source.write_bytes(b"partial")
+        manifest = {"model": (source.as_uri(), hashlib.sha256(b"complete").hexdigest())}
+        destination = self.directory / "models"
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            model_manifest.install_model_files(destination, manifest)
+        self.assertEqual(list(destination.iterdir()), [])
+        source.write_bytes(b"complete")
+        with (
+            patch.object(model_manifest, "MAX_MODEL_BYTES", 5),
+            self.assertRaisesRegex(ValueError, "size limit"),
+        ):
+            model_manifest.install_model_files(destination, manifest)
+        self.assertEqual(list(destination.iterdir()), [])
+        model_manifest.install_model_files(destination, manifest)
+        model_manifest.verify_model_files(destination, manifest)
+        self.assertEqual((destination / "model").read_bytes(), b"complete")
 
     def test_multiple_faces_cannot_choose_one_for_authentication(self):
         import recognize

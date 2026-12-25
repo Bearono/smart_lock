@@ -20,7 +20,9 @@ class EntryWorkerTests(unittest.TestCase):
         self.transmitter.entry_result.return_value = {"command_id": "fixture", "status": "pending"}
         self.frames.cursor.return_value = 10
         self.frames.next_after.return_value = Frame(12, 2.0, 2.0, 1)
-        self.recognize.return_value = "resident", 0.99, 0.9, "template-revision"
+        self.recognize.return_value = dict(
+            username="resident", similarity=0.99, liveness=0.9, revision="template-revision"
+        )
         self.gate = Lock()
         self.worker = EntryWorker(
             self.frames, self.transmitter, self.gate, lambda frame: frame, self.recognize
@@ -50,6 +52,9 @@ class EntryWorkerTests(unittest.TestCase):
         self.observe(1, 9.2)
         self.assertEqual(self.transmitter.entry_result.call_count, 1)
         self.frames.next_after.assert_called_once_with(11)
+        self.assertEqual(
+            self.transmitter.entry_result.call_args.args[-1], self.recognize.return_value
+        )
         self.observe(0, 10)
         self.observe(0, 11)
         self.observe(1, 12)

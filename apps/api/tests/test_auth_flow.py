@@ -321,6 +321,44 @@ class AuthFlowTests(unittest.TestCase):
             self.post("/api/lock/command-status", credential, False).json["status"], "revoked"
         )
 
+    def test_guest_device_deadline_is_bounded_by_the_visit(self):
+        from app.door_commands import current
+
+        credential = self.issued()
+        deadline = datetime.now() + timedelta(seconds=10)
+        with self.app.app_context():
+            GuestPass.query.one().valid_until = deadline
+            db.session.commit()
+        accepted = self.post("/api/lock/unlock-token/verify", credential, False)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.json["command_expires_at"], deadline.timestamp())
+        with self.app.app_context():
+            self.assertEqual(current("door_a").expires_at, deadline.timestamp())
+            with patch("app.door_commands.time.time", return_value=deadline.timestamp()):
+                self.assertIsNone(current("door_a"))
+
+    def test_alarm_stale_changes_and_reopening(self):
+        for alarm_type in ("  ", "line\nbreak"):
+            self.assertEqual(self.post("/api/trigger_alarm", {"type": alarm_type}).status_code, 400)
+        self.assertEqual(self.post("/api/trigger_alarm", {"type": "test"}).status_code, 200)
+        alarm = self.client.get("/api/alarms", headers=self.headers).json[0]
+        url = f"/api/alarms/{alarm['id']}"
+
+        def change(before, after):
+            return self.client.patch(
+                url, headers=self.headers, json={"expected_status": before, "status": after}
+            )
+
+        handled = change("pending", "resolved")
+        self.assertEqual(handled.json["handled_by"], "alice")
+        self.assertTrue(handled.json["handled_at"])
+        self.assertEqual(change("pending", "ignored").status_code, 409)
+        self.assertEqual(change("resolved", "resolved").json, handled.json)
+        reopened = change("resolved", "pending")
+        self.assertEqual(reopened.status_code, 200)
+        self.assertIsNone(reopened.json["handled_by"])
+        self.assertIsNone(reopened.json["handled_at"])
+
     def test_guest_exchange_survives_lost_response_expired_token_and_parallel_retries(self):
         created = self.post("/api/mfa/guest/create", {"device_id": "door_a", "max_uses": 1})
         verify = "/api/mfa/guest/verify"
@@ -353,10 +391,13 @@ class AuthFlowTests(unittest.TestCase):
 
     def test_command_capability_is_read_only_and_device_scoped(self):
         credential = self.issued()
-        self.assertEqual(self.post("/api/lock/command-status", credential, False).status_code, 404)
+        missing = self.post("/api/lock/command-status", credential, False)
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json["code"], "NO_ACCEPTED_COMMAND")
         accepted = self.post("/api/lock/unlock-token/verify", credential, False)
         for _ in range(2):
             result = self.post("/api/lock/command-status", credential, False)
+            self.assertEqual(result.json["device_id"], credential["device_id"])
             self.assertEqual(result.json["id"], accepted.json["command_id"])
             self.assertEqual(result.json["status"], "pending")
         self.assertEqual(
@@ -473,6 +514,25 @@ class AuthFlowTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 401)
 
+    def test_enrollment_qr_round_trips_the_issued_uri(self):
+        import base64
+        import cv2
+        import numpy as np
+
+        with self.app.app_context():
+            MFACredential.query.filter_by(user_id=self.uid, credential_type="totp").delete()
+            db.session.commit()
+        with patch("pyotp.random_base32", return_value="JBSWY3DPEHPK3PXP" * 2):
+            pre = self.post(
+                "/api/login/pre", {"username": "alice", "password": "password"}, False
+            ).json
+        header, text = pre["qr_image"].split(",", 1)
+        self.assertEqual(header, "data:image/png;base64")
+        raw = base64.b64decode(text, validate=True)
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+        self.assertLessEqual(max(frame.shape), 2048)
+        self.assertEqual(cv2.QRCodeDetector().detectAndDecode(frame)[0], pre["qr_uri"])
+
     def test_first_login_binding_and_account_revocation(self):
         with self.app.app_context():
             MFACredential.query.filter_by(user_id=self.uid, credential_type="totp").update(
@@ -547,6 +607,7 @@ class AuthFlowTests(unittest.TestCase):
         for actuator, lock_status, expected in (
             ("UNAVAILABLE", "UNKNOWN", 200),
             ("UNAVAILABLE", "UNLOCKED", 400),
+            ("ERROR", "LOCKED", 400),
             ("invalid", "UNKNOWN", 400),
             ("AVAILABLE", "UNKNOWN", 200),
         ):
@@ -566,6 +627,16 @@ class AuthFlowTests(unittest.TestCase):
             "/api/device/heartbeat", self.packet(challenge, actuator_status="UNAVAILABLE"), False
         )
         self.assertEqual(response.json["device"]["reported_status"], "UNKNOWN")
+
+    def test_heartbeat_without_measurements_does_not_refresh_old_observations(self):
+        challenge = {"request_id": "heartbeat", "nonce": "unused"}
+        for fields in ({"actuator_status": "ERROR"}, {}):
+            old = self.packet(challenge, lock_status="LOCKED", camera_status="ONLINE")
+            self.assertEqual(self.post("/api/device/heartbeat", old, False).status_code, 200)
+            result = self.post("/api/device/heartbeat", self.packet(challenge, **fields), False)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json["device"]["reported_status"], "UNKNOWN")
+            self.assertEqual(result.json["device"]["camera_status"], "UNKNOWN")
 
     def test_consumption_rolls_back_if_commit_fails(self):
         credential = self.issued()

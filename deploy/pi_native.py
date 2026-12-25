@@ -30,9 +30,7 @@ def check_runtime():
         for line in (ROOT / "apps/device/requirements.pi.txt").read_text().splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
-    pending.extend(
-        Requirement(name) for name in ("smartlock-protocol", "picamera2", "numpy", "Pillow")
-    )
+    pending.extend(Requirement(name) for name in ("smartlock-protocol", "picamera2", "numpy"))
     visited = set()
     while pending:
         requirement = pending.pop()

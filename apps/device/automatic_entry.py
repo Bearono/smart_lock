@@ -28,10 +28,6 @@ class EntryWorker:
         self.empty_since = None
 
     def observe(self, frame):
-        if frame is None:
-            self.empty_since = None
-            self.stage = "offline"
-            return
         if not self.gate.acquire(blocking=False):
             self._occupied()
             self.stage = "enrolling"
@@ -40,6 +36,10 @@ class EntryWorker:
             if self.enrollment_active():
                 self._occupied()
                 self.stage = "enrolling"
+                return
+            if frame is None:
+                self.empty_since = None
+                self.stage = "offline"
                 return
             count = self.count_faces(frame.image)
             if count == 0:
@@ -75,14 +75,7 @@ class EntryWorker:
         elif count > 1:
             outcome["reason"] = "MULTIPLE_FACES"
         else:
-            checked = self.count_faces(frame.image)
-            if checked != 1:
-                outcome["reason"] = "MULTIPLE_FACES" if checked else "FACE_MISSING"
-            else:
-                name, similarity, liveness, revision = self.recognize(frame.image)
-                outcome.update(
-                    username=name, similarity=similarity, liveness=liveness, revision=revision
-                )
+            outcome = self.recognize(frame.image)
         result = self.transmitter.entry_result(attempt_id, challenge["nonce"], outcome)
         self.stage = (
             "authorized"

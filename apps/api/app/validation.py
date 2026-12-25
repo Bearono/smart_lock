@@ -3,6 +3,10 @@
 from werkzeug.exceptions import BadRequest
 
 
+def valid_row_id(value):
+    return type(value) is int and 0 < value <= 2**63 - 1
+
+
 def pagination(args, *, size_key="per_page", default=10):
     page = max(1, args.get("page", 1, type=int))
     size = min(100, max(1, args.get(size_key, default, type=int)))

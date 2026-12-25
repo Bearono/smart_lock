@@ -10,22 +10,33 @@ export function useResource<T, Args extends unknown[] = []>(
     loading = ref(false),
     error = ref('')
   let generation = 0
-  async function load(...args: Args) {
+  let disposed = false
+  function reset() {
+    generation++
+    data.value = initial
+    loading.value = false
+    error.value = ''
+  }
+  async function load(...args: Args): Promise<T | undefined> {
+    if (disposed) return
     const current = ++generation
     loading.value = true
-    error.value = ''
     try {
       const response = await fetcher(...args)
-      if (current === generation) data.value = response.data
+      if (current !== generation) return
+      error.value = ''
+      data.value = response.data
       return response.data
     } catch (failure) {
       if (current === generation) error.value = errorMessage(failure, '数据加载失败，请重试')
+      return undefined
     } finally {
       if (current === generation) loading.value = false
     }
   }
   onScopeDispose(() => {
-    generation++
+    disposed = true
+    reset()
   })
-  return { data, loading, error, load }
+  return { data, loading, error, load, reset }
 }

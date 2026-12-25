@@ -23,6 +23,10 @@ from app.models import (
 
 class EntryAttempt(db.Model):
     __tablename__ = "entry_attempts"
+    __table_args__ = (
+        db.Index("ix_entry_device_time_attempt", "device_id", "created_at", "attempt_id"),
+        db.Index("ix_entry_user_time_attempt", "user_id", "created_at", "attempt_id", "device_id"),
+    )
     device_id = db.Column(db.String(50), primary_key=True)
     attempt_id = db.Column(db.String(32), primary_key=True)
     nonce = db.Column(db.String(64), nullable=False)
@@ -107,12 +111,16 @@ def permission_reason(user, device_id, revision):
         return "ACCESS_DENIED"
     if not db.session.get(DeviceGrant, (user.id, device_id)):
         return "ACCESS_DENIED"
-    if MFACredential.query.filter_by(
-        user_id=user.id,
-        device_id=device_id,
-        credential_type="device",
-        is_locked=True,
-    ).first():
+    if (
+        db.session.query(MFACredential.id)
+        .filter_by(
+            user_id=user.id,
+            device_id=device_id,
+            credential_type="device",
+            is_locked=True,
+        )
+        .first()
+    ):
         return "ACCESS_DENIED"
     return None
 

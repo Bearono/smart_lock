@@ -111,6 +111,20 @@ class ReadinessTests(unittest.TestCase):
     def test_obsolete_remote_challenge_has_no_capture_or_upload_handler(self):
         self.assertEqual(self.signed_post("/auth_challenge").status_code, 404)
 
+    def test_shutter_skips_cached_and_in_flight_images_and_never_uploads_on_timeout(self):
+        with (
+            patch("app.camera.cursor", return_value=100),
+            patch(
+                "app.camera.next_after", side_effect=[None, SimpleNamespace(image=b"fresh")]
+            ) as capture,
+            patch("app.transmitter.upload_image", return_value={"http_status": 200}) as upload,
+        ):
+            self.assertEqual(self.signed_post("/capture_and_send").status_code, 503)
+            upload.assert_not_called()
+            self.assertEqual(self.signed_post("/capture_and_send").status_code, 200)
+            capture.assert_called_with(101)
+            upload.assert_called_once_with(b"fresh")
+
     def test_only_a_paused_worker_can_use_the_diagnostic_shutter(self):
         from app import app
 
@@ -123,7 +137,9 @@ class ReadinessTests(unittest.TestCase):
                 self.subTest(setting=setting, stage=stage),
                 patch.dict(app.config, {"ENTRY_MODE": setting}),
                 patch("app.entry_worker.stage", stage),
-                patch("app.camera.capture_frame", return_value=b"fixture") as capture,
+                patch(
+                    "app.camera.next_after", return_value=SimpleNamespace(image=b"fixture")
+                ) as capture,
                 patch("app.transmitter.upload_image", return_value={"http_status": 200}),
             ):
                 self.assertEqual(self.signed_post("/diagnostics/capture").status_code, status)
@@ -146,11 +162,12 @@ class ReadinessTests(unittest.TestCase):
             patch("app.entry_worker", entry),
             patch.object(camera, "start"),
             patch("remote_actuator.configured_actuator") as real_actuator,
-            patch("runtime.CommandWorker.start"),
+            patch("runtime.CommandWorker.start") as start_commands,
             patch("runtime.HeartbeatWorker.start"),
         ):
             boot["post_worker_init"](worker)
             real_actuator.assert_not_called()
+            start_commands.assert_not_called()
             self.assertIsNone(entry.thread)
             self.assertEqual(self.signed_post("/entry/status").json["stage"], "diagnostic")
             with self.assertRaises(ActuatorUnavailableError):

@@ -1,4 +1,4 @@
-# Native CSI profile: Picamera2, NumPy, OpenCV and Pillow belong to Raspberry Pi OS.
+# Native CSI profile: Picamera2, NumPy and OpenCV belong to Raspberry Pi OS.
 # Isolated venv uses --system-site-packages; do not replace system camera libraries.
 setuptools==84.2.1
 wheel==0.46.2

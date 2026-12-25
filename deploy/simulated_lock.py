@@ -26,7 +26,7 @@ def main():
             key.chmod(0o444)
         except FileExistsError:
             if len(key.read_text().strip().encode()) < 32:
-                raise ValueError("Existing simulator key is invalid; it was not replaced")
+                raise ValueError("Existing simulator key is invalid; it was not replaced") from None
         print("Simulator key ready. For initial setup, run: python manage.py stack up --build")
         return
     sys.path.insert(0, str(ROOT / "apps/device"))

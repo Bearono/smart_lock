@@ -82,7 +82,7 @@ class DeviceDeploymentTests(unittest.TestCase):
                 pi_native.install_service()
                 pi_native.install_service()
             unit = (home / ".config/systemd/user/smart-lock-device.service").read_text()
-            self.assertIn(f"--certfile {root}/deploy/tls/device.crt", unit)
+            self.assertIn(f"--certfile {root.resolve()}/deploy/tls/device.crt", unit)
             restart = call(
                 ["systemctl", "--user", "restart", "smart-lock-device.service"], check=True
             )

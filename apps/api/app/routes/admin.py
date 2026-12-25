@@ -107,39 +107,40 @@ def list_pending_users():
 @admin_bp.route("/users/<int:user_id>/approve", methods=["POST"])
 @admin_required
 def approve_user(user_id):
-    lock_account(user_id)
-    target = db.session.get(User, user_id)
-    if not target:
-        return jsonify({"msg": "User not found"}), 404
-    if target.role == "admin":
-        return jsonify({"msg": "Admin account does not need approval"}), 400
-
-    target.status = "approved"
-    target.approved_at = datetime.now()
-    target.approved_by = get_jwt_identity()
-    db.session.add(
-        AccessLog(action=f"ADMIN_APPROVE_USER_{target.username}", username=get_jwt_identity())
-    )
-    db.session.commit()
-    return jsonify({"msg": "User approved", "user": target.to_dict()}), 200
+    return review_user(user_id, "approved")
 
 
 @admin_bp.route("/users/<int:user_id>/reject", methods=["POST"])
 @admin_required
 def reject_user(user_id):
-    lock_account(user_id)
-    target = db.session.get(User, user_id)
-    if not target:
-        return jsonify({"msg": "User not found"}), 404
-    if target.role == "admin":
-        return jsonify({"msg": "Cannot reject an admin"}), 400
+    return review_user(user_id, "rejected")
 
-    target.status = "rejected"
-    reject_access(target, get_jwt_identity())
-    target.approved_at = None
-    target.approved_by = get_jwt_identity()
-    db.session.add(
-        AccessLog(action=f"ADMIN_REJECT_USER_{target.username}", username=get_jwt_identity())
-    )
+
+def review_user(user_id, decision):
+    """Serialize review with grant changes. A repeated decision has no side effects."""
+    data = request.get_json() if request.is_json else {}
+    expected = data.get("expected_status")
+    if "expected_status" in data and expected not in ("approved", "rejected", "pending"):
+        return jsonify(msg="Invalid expected status"), 400
+    lock_account(user_id)
+    target = db.session.get(User, user_id, populate_existing=True)
+    if not target:
+        return jsonify(msg="User not found"), 404
+    approving = decision == "approved"
+    if target.role == "admin":
+        message = "Admin account does not need approval" if approving else "Cannot reject an admin"
+        return jsonify(msg=message), 400
+    if expected and target.status != expected:
+        return jsonify(msg="Account status changed", code="ACCOUNT_CHANGED"), 409
+
+    if target.status != decision:
+        actor = get_jwt_identity()
+        target.status = decision
+        if not approving:
+            reject_access(target, actor)
+        target.approved_at = datetime.now() if approving else None
+        target.approved_by = actor
+        action = "APPROVE" if approving else "REJECT"
+        db.session.add(AccessLog(action=f"ADMIN_{action}_USER_{target.username}", username=actor))
     db.session.commit()
-    return jsonify({"msg": "User rejected", "user": target.to_dict()}), 200
+    return jsonify(msg=f"User {decision}", user=target.to_dict()), 200

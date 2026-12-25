@@ -81,7 +81,13 @@ def upgrade_schema():
         for column_name, ddl in columns.items():
             if column_name not in existing_columns:
                 db.session.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {ddl}"))
-    for table_name in ("unlock_tokens", "alarm_logs", "access_logs"):
+    for table_name in (
+        "unlock_tokens",
+        "alarm_logs",
+        "access_logs",
+        "door_commands",
+        "entry_attempts",
+    ):
         if table_name in existing_tables:
             for index in db.metadata.tables[table_name].indexes:
                 if db.engine.dialect.name == "sqlite":

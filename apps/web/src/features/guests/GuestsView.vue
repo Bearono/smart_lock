@@ -12,10 +12,7 @@ import EmptyState from '../../shared/ui/EmptyState.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
 import AppIcon from '../../shared/ui/AppIcon.vue'
-const deviceList = useResource<Device[]>(
-  async () => ({ data: (await device.getStatus()).data as Device[] }),
-  []
-)
+const deviceList = useResource<Device[]>(device.getStatus, [])
 const eligibleDevices = computed(() => deviceList.data.value.filter((door) => door.enabled))
 const resource = useResource<GuestPass[]>(mfa.listGuest, [])
 const { data, loading, error } = resource

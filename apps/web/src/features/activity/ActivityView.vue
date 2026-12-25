@@ -72,7 +72,11 @@ watch(
       aria-label="正在加载记录"
     />
     <ol v-if="tab === 'entries' && events.data.value.items.length" class="portal-feed">
-      <li v-for="entry in events.data.value.items" :key="entry.attempt_id" class="portal-row">
+      <li
+        v-for="entry in events.data.value.items"
+        :key="[entry.device_id, entry.attempt_id].join(':')"
+        class="portal-row"
+      >
         <div class="row-content">
           <h3>{{ entryLabel(entry) }}</h3>
           <p class="subtext">

@@ -11,17 +11,7 @@ import InlineNotice from '../../shared/ui/InlineNotice.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import EmptyState from '../../shared/ui/EmptyState.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
-const connected = ref(false)
-const devices = useResource<Device[]>(async () => {
-  try {
-    const result = await device.getStatus()
-    connected.value = true
-    return { data: result.data as Device[] }
-  } catch (failure) {
-    connected.value = false
-    throw failure
-  }
-}, [])
+const devices = useResource(device.getStatus, [])
 const { data, loading, error } = devices
 const reviewing = ref<Device | null>(null)
 const history = useResource<Entry[], [string]>(
@@ -29,6 +19,7 @@ const history = useResource<Entry[], [string]>(
   []
 )
 function review(door: Device) {
+  history.reset()
   reviewing.value = door
   void history.load(door.device_id)
 }
@@ -75,7 +66,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshVisible)
 })
 function online(door: Device) {
-  return door.enabled && door.is_online && connected.value
+  return door.enabled && door.is_online && !error.value
 }
 </script>
 <template>
@@ -92,7 +83,7 @@ function online(door: Device) {
         </div>
         <StatusBadge :tone="online(door) ? 'success' : 'neutral'">
           {{
-            !connected
+            error
               ? '设备连接未知'
               : !door.enabled
                 ? '设备未启用'

@@ -47,28 +47,31 @@ export function alarmLabel(value) {
 }
 export function historicalReceipt(data) {
   if (!['revoked', 'superseded', 'expired'].includes(data?.status)) return ''
-  return (
-    {
-      executed: '设备已回报本次命令曾执行成功',
-      failed: '设备已回报本次命令执行失败',
-      unconfirmed: '设备未能确认历史执行结果'
-    }[data.receipt_status] || ''
-  )
+  switch (data.receipt_status) {
+    case 'executed':
+      return '设备已回报本次命令曾执行成功'
+    case 'failed':
+      return '设备已回报本次命令执行失败'
+    case 'unconfirmed':
+      return '设备未能确认历史执行结果'
+    default:
+      return ''
+  }
 }
+const serverDateTime = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  timeZoneName: 'shortOffset'
+})
 export function serverTime(value) {
   if (!value) return '尚未上报'
   if (/(Z|[+-]\d{2}:\d{2})$/.test(value)) {
     const date = new Date(value)
-    if (!Number.isNaN(date.getTime()))
-      return new Intl.DateTimeFormat('zh-CN', {
-        year: 'numeric',
-        month: 'numeric',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        timeZoneName: 'shortOffset'
-      }).format(date)
+    if (!Number.isNaN(date.getTime())) return serverDateTime.format(date)
   }
   return (
     String(value)
@@ -96,6 +99,8 @@ export function errorMessage(error, fallback = '暂时无法完成，请稍后�
     return reasons[error.response.data.reason] || '人脸验证未通过，请检查本次照片后重新验证'
   }
   const known = {
+    'Alarm status changed': '报警已由其他管理员更新，请核对最新状态。',
+    'Account status changed': '账户状态已变化，请核对最新状态。',
     'Invalid or expired pre_token':
       '本次登录验证已过期，请重新输入账号密码，并在 5 分钟内完成动态验证码验证',
     'Invalid TOTP code': '验证码不正确，请重新开始验证',
@@ -132,11 +137,11 @@ export function errorMessage(error, fallback = '暂时无法完成，请稍后�
       '拍摄结果未确认，请先刷新已有画面，不要重复拍摄',
     'Unable to confirm a new camera image': '未能确认新画面已保存，请检查设备连接后刷新已有画面'
   }
-  if (known[message]) return known[message]
+  if (typeof message === 'string' && Object.hasOwn(known, message)) return known[message]
   if (status === 403) return '没有执行此操作的权限，或授权已失效'
   if (status === 423) return '认证已锁定，请联系管理员解除限制'
   if (status === 429) return '请求过于频繁，请稍后再试'
-  return message || fallback
+  return typeof message === 'string' && message ? message : fallback
 }
 export function guestState(pass) {
   // Naive server timestamps cannot safely be compared with a browser timezone.

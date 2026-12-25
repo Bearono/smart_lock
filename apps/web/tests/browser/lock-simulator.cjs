@@ -320,12 +320,20 @@ async function run() {
     await page.setViewportSize({ width: 1920, height: 1080 })
     if (await page.evaluate(() => document.fullscreenEnabled)) {
       await page.locator('#fullscreen-toggle').click()
-      await page.waitForFunction(() => Boolean(document.fullscreenElement))
+      await page.waitForFunction(
+        () =>
+          document.fullscreenElement &&
+          document.getElementById('fullscreen-toggle').getAttribute('aria-label') === '退出全屏'
+      )
       assert.match(await page.locator('#fullscreen-toggle').getAttribute('aria-label'), /退出全屏/)
       await capture(page, 'fullscreen')
       await page.locator('#fullscreen-toggle').click()
-      await page.waitForFunction(() => !document.fullscreenElement)
-      assert.match(await page.locator('#fullscreen-toggle').getAttribute('aria-label'), /全屏/)
+      await page.waitForFunction(
+        () =>
+          !document.fullscreenElement &&
+          document.getElementById('fullscreen-toggle').getAttribute('aria-label') === '全屏'
+      )
+      assert.match(await page.locator('#fullscreen-toggle').getAttribute('aria-label'), /^全屏$/)
     }
 
     await page.emulateMedia({ reducedMotion: 'reduce' })

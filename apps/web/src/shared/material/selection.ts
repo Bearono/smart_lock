@@ -5,8 +5,12 @@ import { advanceSpring, springSettled } from './spring.js'
 // targets stay unchanged; only the decorative layer moves.
 export function useFloatingSelection(element: Ref<HTMLElement | null>, route: () => string) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const current = ['x', 'y', 'w', 'h'].map(() => ({ position: 0, velocity: 0 }))
-  let target = [0, 0, 0, 0]
+  const current = (['x', 'y', 'w', 'h'] as const).map((key) => ({
+    key,
+    position: 0,
+    velocity: 0,
+    target: 0
+  }))
   let frame = 0,
     previous = 0,
     initialized = false
@@ -14,16 +18,16 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
   function paint() {
     const nav = element.value
     if (!nav) return
-    for (const [index, key] of ['x', 'y', 'w', 'h'].entries()) {
-      nav.style.setProperty(`--selection-${key}`, `${current[index].position}px`)
+    for (const { key, position } of current) {
+      nav.style.setProperty(`--selection-${key}`, `${position}px`)
     }
   }
   function finish() {
     cancelAnimationFrame(frame)
     frame = 0
     previous = 0
-    current.forEach((state, index) => {
-      state.position = target[index]
+    current.forEach((state) => {
+      state.position = state.target
       state.velocity = 0
     })
     paint()
@@ -31,11 +35,9 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
   function tick(now: number) {
     const elapsed = previous ? (now - previous) / 1000 : 1 / 60
     previous = now
-    current.forEach((state, index) =>
-      Object.assign(state, advanceSpring(state, target[index], elapsed))
-    )
+    current.forEach((state) => Object.assign(state, advanceSpring(state, state.target, elapsed)))
     paint()
-    if (current.every((state, index) => springSettled(state, target[index]))) finish()
+    if (current.every((state) => springSettled(state, state.target))) finish()
     else frame = requestAnimationFrame(tick)
   }
   function measure() {
@@ -49,7 +51,13 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
       initialized = false
       return
     }
-    target = [active.offsetLeft, active.offsetTop, active.offsetWidth, active.offsetHeight]
+    const bounds = {
+      x: active.offsetLeft,
+      y: active.offsetTop,
+      w: active.offsetWidth,
+      h: active.offsetHeight
+    }
+    for (const state of current) state.target = bounds[state.key]
     if (!initialized || reduced.matches || document.hidden) {
       finish()
       initialized = true

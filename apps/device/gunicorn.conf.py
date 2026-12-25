@@ -22,7 +22,8 @@ def post_worker_init(worker):
     camera.start()
     worker.device_entry = entry_worker
     worker.device_entry.start(state, diagnostic=diagnostic)
-    worker.device_commands.start()
+    if not diagnostic:
+        worker.device_commands.start()
     worker.device_heartbeat.start()
 
 

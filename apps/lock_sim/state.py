@@ -1,7 +1,6 @@
 """Transactional simulated bolt state. This module never claims a physical sensor."""
 
 from contextlib import closing
-import math
 from pathlib import Path
 import re
 import sqlite3
@@ -24,10 +23,7 @@ class StateStore:
             db.execute("INSERT OR IGNORE INTO bolt(id,state,fault) VALUES (1,'LOCKED','normal')")
             if "relock_at" not in {row[1] for row in db.execute("PRAGMA table_info(bolt)")}:
                 db.execute("ALTER TABLE bolt ADD COLUMN relock_at REAL")
-                db.execute(
-                    "UPDATE bolt SET relock_at=? WHERE state='UNLOCKED'",
-                    (self.clock() + RELOCK_SECONDS,),
-                )
+            self._restore_relock(db)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, target TEXT NOT NULL, expires REAL NOT NULL, observed TEXT NOT NULL, executed_at REAL)"
             )
@@ -41,8 +37,20 @@ class StateStore:
                 "CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires REAL NOT NULL)"
             )
 
+            db.execute("CREATE INDEX IF NOT EXISTS ix_sim_nonce_expiry ON nonces(expires)")
+            db.execute("CREATE INDEX IF NOT EXISTS ix_sim_collected ON commands(collected_at)")
+
     def connect(self):
         return closing(sqlite3.connect(self.path, timeout=3))
+
+    def _restore_relock(self, db):
+        # A missing sensor reading does not prevent the bolt from moving.
+        # Keep any existing deadline, even if it is already due.
+        db.execute(
+            "UPDATE bolt SET relock_at=? "
+            "WHERE state='UNLOCKED' AND fault!='jammed' AND relock_at IS NULL",
+            (self.clock() + RELOCK_SECONDS,),
+        )
 
     def _relock(self, db, now):
         due = db.execute(
@@ -152,7 +160,6 @@ class StateStore:
             or not re.fullmatch("[0-9a-f]{32}", identity)
             or target not in ("LOCKED", "UNLOCKED")
             or type(expires) not in (int, float)
-            or not math.isfinite(expires)
         ):
             raise ValueError("Invalid command")
         now = self.clock()
@@ -192,9 +199,5 @@ class StateStore:
             db.execute("BEGIN IMMEDIATE")
             self._relock(db, self.clock())
             db.execute("UPDATE bolt SET fault=? WHERE id=1", (fault,))
-            if fault == "normal":
-                db.execute(
-                    "UPDATE bolt SET relock_at=? WHERE state='UNLOCKED' AND relock_at IS NULL",
-                    (self.clock() + RELOCK_SECONDS,),
-                )
+            self._restore_relock(db)
         return self.read()

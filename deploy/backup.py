@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-import shutil
 import tempfile
 import os
 import re
@@ -14,6 +13,9 @@ import zipfile
 
 
 def check_database(path):
+    # SQLite treats an empty file as a new database, even for integrity_check.
+    if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+        raise ValueError("Expected a nonempty regular database")
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Database integrity check failed")
@@ -44,6 +46,7 @@ def backup(source, archive, captures=None):
     with tempfile.TemporaryDirectory(prefix=".smart-lock-backup-", dir=archive.parent) as temp:
         staged = Path(temp) / "backup.zip"
         write_backup(staged, source, directory, referenced)
+        staged.chmod(0o600)
         with zipfile.ZipFile(staged) as completed:
             if completed.testzip() is not None:
                 raise ValueError("Backup archive integrity check failed")
@@ -51,6 +54,17 @@ def backup(source, archive, captures=None):
             staged.rename(archive)  # MoveFile refuses an existing destination.
         else:
             os.link(staged, archive)
+
+
+def validate_name(name):
+    if (
+        not isinstance(name, str)
+        or name.casefold() == "manifest.json"
+        or "\\" in name
+        or ":" in name
+        or any(part in ("", ".", "..") for part in name.split("/"))
+    ):
+        raise ValueError("Unsafe or reserved backup path")
 
 
 def write_backup(staged, source, directory, referenced):
@@ -68,6 +82,7 @@ def write_backup(staged, source, directory, referenced):
                 ):
                     continue
                 name = path.relative_to(source).as_posix()
+                validate_name(name)
                 digest = hashlib.sha256()
                 with path.open("rb") as handle, output.open(name, "w", force_zip64=True) as entry:
                     while block := handle.read(1024 * 1024):
@@ -108,23 +123,25 @@ def _extract_verified(archive, target):
         manifest = json.loads(source.read("manifest.json"))
         if not isinstance(manifest, dict) or "smart_lock.db" not in manifest:
             raise ValueError("Invalid backup manifest")
-        verified = []
         if set(names) != set(manifest) | {"manifest.json"}:
             raise ValueError("Archive contents do not match manifest")
         for name, digest in manifest.items():
-            if not isinstance(name, str) or not isinstance(digest, str):
-                raise ValueError("Invalid backup entry")
+            validate_name(name)
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("Invalid backup checksum")
             path = (target / name).resolve()
-            if not path.is_relative_to(target) or path == target or "\\" in name:
+            if not path.is_relative_to(target) or path == target:
                 raise ValueError("Unsafe backup path")
-            with source.open(name) as handle:
-                if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
-                    raise ValueError("Backup checksum mismatch")
-            verified.append((path, name))
-        for path, name in verified:
+            # Only the private staging directory is touched until every entry
+            # and the SQLite database have passed verification.
             path.parent.mkdir(parents=True, exist_ok=True)
+            actual = hashlib.sha256()
             with source.open(name) as handle, path.open("xb") as output:
-                shutil.copyfileobj(handle, output)
+                while block := handle.read(1024 * 1024):
+                    actual.update(block)
+                    output.write(block)
+            if actual.hexdigest() != digest:
+                raise ValueError("Backup checksum mismatch")
 
 
 if __name__ == "__main__":

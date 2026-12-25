@@ -18,7 +18,7 @@ const route = useRoute(),
   fullError = ref('')
 const devices = useResource<Device[]>(
   async () => ({
-    data: ((await device.getStatus()).data as Device[]).filter((door) => door.enabled)
+    data: (await device.getStatus()).data.filter((door) => door.enabled)
   }),
   []
 )
@@ -103,6 +103,7 @@ watch([selected, visible], ([id, active], _, cleanup) => {
       )
         throw new Error('Invalid frame')
       if (next === sequence && performance.now() - lastNew > 3000) throw new Error('Stale frame')
+      if (next === sequence && frame.value) return
       if (next !== sequence) {
         sequence = next
         lastNew = performance.now()
@@ -150,6 +151,13 @@ watch([selected, visible], ([id, active], _, cleanup) => {
     clearFrame()
   })
 })
+watch(
+  () => route.query.device,
+  () => {
+    selected.value = ''
+    void refreshDevices()
+  }
+)
 onMounted(async () => {
   document.addEventListener('visibilitychange', visibility)
   document.addEventListener('fullscreenchange', fsChanged)
@@ -236,7 +244,11 @@ onBeforeUnmount(() => {
         <div class="panel-head"><h2>通行事件</h2></div>
         <InlineNotice v-if="eventError" tone="danger">{{ eventError }}</InlineNotice>
         <ol v-if="events.length" class="portal-feed">
-          <li v-for="entry in events" :key="entry.attempt_id" class="portal-row">
+          <li
+            v-for="entry in events"
+            :key="[entry.device_id, entry.attempt_id].join(':')"
+            class="portal-row"
+          >
             <span class="portal-icon">
               <AppIcon :name="entry.status === 'executed' ? 'check' : 'clock'" />
             </span>

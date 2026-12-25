@@ -18,7 +18,7 @@ class PadTests(unittest.TestCase):
         image = np.zeros((240, 320, 3), dtype=np.uint8)
         image[:, :, 0] = 200
         for box in ((100, 80, 150, 140), (0, 0, 60, 60), (260, 180, 319, 239)):
-            patch = crop_patch(image, dict(zip(("x1", "y1", "x2", "y2"), box)))
+            patch = crop_patch(image, dict(zip(("x1", "y1", "x2", "y2"), box, strict=True)))
             self.assertEqual(patch.shape, (80, 80, 3))
             self.assertEqual(patch.dtype, np.uint8)
             self.assertTrue(np.all(patch[:, :, 0] == 200))
@@ -83,8 +83,8 @@ class PadTests(unittest.TestCase):
     def test_pad_never_scores_another_face_or_identity_ambiguity(self):
         image = np.zeros((480, 640, 3), dtype=np.uint8)
         detector, network = Mock(), Mock()
-        identity_box = dict(zip(("x1", "y1", "x2", "y2"), (50, 50, 100, 100)))
-        other_box = dict(zip(("x1", "y1", "x2", "y2"), (200, 200, 250, 250)))
+        identity_box = dict(zip(("x1", "y1", "x2", "y2"), (50, 50, 100, 100), strict=True))
+        other_box = dict(zip(("x1", "y1", "x2", "y2"), (200, 200, 250, 250), strict=True))
         with (
             patch.object(
                 anti_spoof, "verify_pad_model", return_value=Path("/models/minifasnet-v2.onnx")
@@ -100,7 +100,7 @@ class PadTests(unittest.TestCase):
     def test_pad_class_index_and_model_input_are_unchanged(self):
         image = np.zeros((240, 320, 3), dtype=np.uint8)
         image[:, :, 0] = 200
-        box = dict(zip(("x1", "y1", "x2", "y2"), (100, 80, 160, 150)))
+        box = dict(zip(("x1", "y1", "x2", "y2"), (100, 80, 160, 150), strict=True))
         detector, network = Mock(), Mock()
         detector.detect.return_value = [{"box": box}]
         network.forward.return_value = np.array([[0.0, 2.0, 0.0]])

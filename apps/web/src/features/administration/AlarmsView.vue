@@ -56,10 +56,14 @@ async function update(status: string) {
   busy.value = true
   mutationError.value = ''
   try {
-    await alarm.update(detail.value.id, status)
+    await alarm.update(detail.value.id, status, detail.value.status)
     detail.value = null
     await resource.load()
   } catch (failure) {
+    if ((failure as { response?: { status?: number } })?.response?.status === 409) {
+      detail.value = null
+      await resource.load()
+    }
     mutationError.value = errorMessage(failure, '处理结果未确认，请刷新列表核查')
   } finally {
     busy.value = false
@@ -75,6 +79,7 @@ function openDetail(item: Alarm) {
     <button class="button" :disabled="loading" @click="resource.load">刷新报警</button>
   </PageHeading>
   <div class="stack">
+    <InlineNotice v-if="!detail && mutationError" tone="warning">{{ mutationError }}</InlineNotice>
     <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
     <section class="panel">
       <div class="filters">

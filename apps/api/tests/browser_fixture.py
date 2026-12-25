@@ -7,10 +7,12 @@ a temporary directory and are removed when the process exits normally.
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import sys
 import os
+import signal
+import sys
 
 from flask import request
+from werkzeug.serving import make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app, db, bcrypt
@@ -77,9 +79,15 @@ if __name__ == "__main__":
                 Device.query.update({"last_update": datetime.now(), "is_online": True})
                 db.session.commit()
 
-        app.run(
-            host="127.0.0.1",
-            port=int(os.environ.get("SMARTLOCK_BROWSER_FIXTURE_PORT", "8000")),
-            debug=False,
-            use_reloader=False,
-        )
+        # Match the loopback integration harness and drain request threads
+        # before removing SQLite files, including when CI sends SIGTERM.
+        port = int(os.environ.get("SMARTLOCK_BROWSER_FIXTURE_PORT", "8000"))
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+        try:
+            with make_server("127.0.0.1", port, app, threaded=True) as server:
+                server.daemon_threads = False
+                print(f"Browser fixture ready at http://127.0.0.1:{server.server_port}", flush=True)
+                server.serve_forever()
+        finally:
+            with app.app_context():
+                db.engine.dispose()

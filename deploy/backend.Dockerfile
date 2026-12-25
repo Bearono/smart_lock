@@ -1,5 +1,5 @@
 FROM python:3.12-slim-bookworm
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENCV_IO_MAX_IMAGE_PIXELS=4000000
 WORKDIR /app
 COPY apps/api/requirements.txt apps/api/requirements.lock /app/
 RUN pip install --no-cache-dir -r requirements.txt

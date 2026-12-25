@@ -26,6 +26,17 @@ public class OriginPolicyTest {
                 "https://lock.example#secret", "https://lock.example:0", "https://lock.example:65536"})
             assertThrows(url, IllegalArgumentException.class, () -> new OriginPolicy(url));
     }
+    @Test public void rejectsIncompleteOriginsAndAllowsIpv6() {
+        for (String url : new String[] {"https://lock.example:", "https://lock.example:/",
+                "https://@lock.example", "https://lock.example?", "https://lock.example#",
+                "https://[fe80::1%25en0]", "https://lock.example:65536", null}) {
+            assertThrows(String.valueOf(url), IllegalArgumentException.class, () -> new OriginPolicy(url));
+        }
+        assertFalse(new OriginPolicy("https://lock.example").allows("https://lock.example:/events"));
+        OriginPolicy local = new OriginPolicy("https://[::1]:8443/");
+        assertEquals("https://[::1]:8443", local.origin());
+        assertTrue(local.allows("https://[::1]:8443/home"));
+    }
     @Test public void onlyBoundedPngDataImagesAreAllowed() {
         String png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF1sAAAAASUVORK5CYII=";
         assertNotNull(OriginPolicy.inlinePng(png));

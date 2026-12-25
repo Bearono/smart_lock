@@ -100,15 +100,14 @@ os.environ['OPENBLAS_NUM_THREADS']='1'
 os.environ['OMP_NUM_THREADS']='1'
 sys.path.insert(0,str(root/'apps/device/cv/code'))
 import cv2,numpy as np
-from recognize import recognize_with_pad,_get_detector
+from recognize import analyze_frame
 from model_manifest import verify_models
 from paths import models_dir
 verify_models(models_dir())
 frame=cv2.imdecode(np.frombuffer(base64.b64decode(image64),dtype=np.uint8),cv2.IMREAD_COLOR)
 start=time.monotonic()
-faces=_get_detector().detect(frame)
-identity,similarity,pad=recognize_with_pad(frame)
-print(json.dumps({'face_count':len(faces),'identity':identity,'similarity':similarity,'pad_score':pad,
+count,identity,similarity,pad=analyze_frame(frame)
+print(json.dumps({'face_count':count,'identity':identity,'similarity':similarity,'pad_score':pad,
                   'analysis_seconds':round(time.monotonic()-start,3)}))
 """
         )

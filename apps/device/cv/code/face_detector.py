@@ -1,118 +1,40 @@
 import os
-import shutil
-import tempfile
+from pathlib import Path
 from typing import List, Dict, Tuple
-
-try:
-    from .paths import models_dir
-    from .model_manifest import MODELS, verify_models
-except ImportError:
-    from paths import models_dir
-    from model_manifest import MODELS, verify_models
 
 import cv2
 import numpy as np
-import requests
 
-# 获取当前文件所在目录，并计算项目根目录和模型目录
-_CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-_PROJECT_ROOT = os.path.dirname(_CURRENT_DIR)  # code/ 的上一级是项目根目录
-_DEFAULT_MODEL_DIR = str(models_dir())
-
-
-CAFFE_PROTO_URL = MODELS["deploy.prototxt"][0]
-CAFFE_MODEL_URL = MODELS["res10_300x300_ssd_iter_140000.caffemodel"][0]
+if __package__:
+    from .paths import models_dir
+    from .model_manifest import MODELS, install_model_files, model_inputs, verify_models
+else:
+    from paths import models_dir
+    from model_manifest import MODELS, install_model_files, model_inputs, verify_models
 
 
-def _ensure_dir(dir_path: str) -> None:
-    if not os.path.isdir(dir_path):
-        os.makedirs(dir_path, exist_ok=True)
-
-
-def _download_file(url: str, target_path: str) -> None:
-    response = requests.get(url, timeout=60)
-    response.raise_for_status()
-    with open(target_path, "wb") as f:
-        f.write(response.content)
-
-
-def _to_opencv_path(path: str) -> str:
-    """Convert non-ASCII Windows paths into short paths for OpenCV file APIs."""
-    if os.name != "nt":
-        return path
-
-    try:
-        import ctypes
-
-        buffer_size = 4096
-        output = ctypes.create_unicode_buffer(buffer_size)
-        result = ctypes.windll.kernel32.GetShortPathNameW(path, output, buffer_size)
-        if result:
-            return output.value
-    except Exception:
-        pass
-
-    return path
-
-
-def _contains_non_ascii(path: str) -> bool:
-    return any(ord(ch) > 127 for ch in path)
-
-
-def _copy_to_ascii_cache(source_path: str) -> str:
-    cache_dir = os.path.join(tempfile.gettempdir(), "project_core_cv_models")
-    os.makedirs(cache_dir, exist_ok=True)
-    target_path = os.path.join(cache_dir, os.path.basename(source_path))
-
-    if (
-        not os.path.isfile(target_path)
-        or os.path.getsize(target_path) != os.path.getsize(source_path)
-        or os.path.getmtime(target_path) < os.path.getmtime(source_path)
-    ):
-        shutil.copy2(source_path, target_path)
-
-    return target_path
-
-
-def _prepare_model_paths_for_opencv(proto_path: str, model_path: str) -> Tuple[str, str]:
-    if os.name == "nt":
-        if _contains_non_ascii(proto_path):
-            proto_path = _copy_to_ascii_cache(proto_path)
-        if _contains_non_ascii(model_path):
-            model_path = _copy_to_ascii_cache(model_path)
-
-    return _to_opencv_path(proto_path), _to_opencv_path(model_path)
-
-
-def _ensure_models(model_dir: str) -> Tuple[str, str]:
-    _ensure_dir(model_dir)
-    proto_path = os.path.join(model_dir, "deploy.prototxt")
-    model_path = os.path.join(model_dir, "res10_300x300_ssd_iter_140000.caffemodel")
-    if os.getenv("SMART_LOCK_ENV") == "production" and not all(
-        os.path.isfile(p) for p in (proto_path, model_path)
-    ):
-        raise RuntimeError(
-            "Production requires preinstalled, verified face models; runtime download is disabled"
-        )
-    if os.getenv("SMART_LOCK_ENV") == "production":
-        verify_models(model_dir)
-
-    if not os.path.isfile(proto_path):
-        _download_file(CAFFE_PROTO_URL, proto_path)
-    if not os.path.isfile(model_path):
-        _download_file(CAFFE_MODEL_URL, model_path)
-
-    verify_models(model_dir)
-    return proto_path, model_path
+def _ensure_models(directory: Path) -> tuple[Path, Path]:
+    proto = directory / "deploy.prototxt"
+    weights = directory / "res10_300x300_ssd_iter_140000.caffemodel"
+    if not (proto.is_file() and weights.is_file()):
+        if os.getenv("SMART_LOCK_ENV", "").strip().lower() == "production":
+            raise RuntimeError(
+                "Production requires preinstalled, verified face models; runtime download is disabled"
+            )
+        install_model_files(directory, MODELS)
+    verify_models(directory)
+    return proto, weights
 
 
 class DnnFaceDetector:
-    def __init__(self, model_dir: str = None, conf_threshold: float = 0.5):
-        self.model_dir = model_dir if model_dir is not None else _DEFAULT_MODEL_DIR
+    def __init__(self, model_dir: str | Path | None = None, conf_threshold: float = 0.5):
+        directory = (Path(model_dir) if model_dir is not None else models_dir()).resolve()
+        self.model_dir = str(directory)
         self.conf_threshold = float(conf_threshold)
-        proto_path, model_path = _ensure_models(self.model_dir)
-        proto_path, model_path = _prepare_model_paths_for_opencv(proto_path, model_path)
-        self.net = cv2.dnn.readNetFromCaffe(proto_path, model_path)
+        if not 0 <= self.conf_threshold <= 1:
+            raise ValueError("Face detection threshold must be between zero and one")
+        inputs = model_inputs(*_ensure_models(directory))
+        self.net = cv2.dnn.readNetFromCaffe(*inputs)
 
     def detect(self, image_bgr: np.ndarray) -> List[Dict]:
         if image_bgr is None or image_bgr.size == 0:
@@ -128,7 +50,15 @@ class DnnFaceDetector:
             crop=False,
         )
         self.net.setInput(blob)
-        detections = self.net.forward()
+        detections = np.asarray(self.net.forward())
+        if (
+            detections.ndim != 4
+            or detections.shape[:2] != (1, 1)
+            or detections.shape[-1] != 7
+            or not np.isfinite(detections).all()
+        ):
+            raise ValueError("Invalid face detector output")
+        scale = np.array([w, h, w, h])
 
         faces: List[Dict] = []
         # detections shape: [1, 1, N, 7] -> [batch, class, numDetections, (image_id, label, conf, x1, y1, x2, y2)]
@@ -136,7 +66,7 @@ class DnnFaceDetector:
             confidence = float(detections[0, 0, i, 2])
             if confidence < self.conf_threshold:
                 continue
-            box = detections[0, 0, i, 3:7] * np.array([w, h, w, h])
+            box = np.clip(detections[0, 0, i, 3:7], 0, 1) * scale
             (x1, y1, x2, y2) = box.astype("int").tolist()
 
             x1 = max(0, min(x1, w - 1))
@@ -144,6 +74,8 @@ class DnnFaceDetector:
             x2 = max(0, min(x2, w - 1))
             y2 = max(0, min(y2, h - 1))
 
+            if x2 <= x1 or y2 <= y1 or confidence > 1:
+                raise ValueError("Invalid face detection")
             faces.append(
                 {
                     "box": {
@@ -222,12 +154,11 @@ def crop_and_save_faces(
         if crop.size == 0:
             continue
         try:
-            from PIL import Image
-
-            rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
-            img = Image.fromarray(rgb)
-            img.save(filepath, format="JPEG")
-        except Exception:
+            ok, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            if not ok:
+                continue
+            encoded.tofile(filepath)
+        except (cv2.error, OSError):
             continue
         saved.append(
             {

@@ -1,6 +1,8 @@
 """Course release must include new clients without leaking SDKs or local keys."""
 
 import importlib.util
+import os
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -21,6 +23,32 @@ SPEC.loader.exec_module(PACKAGE)
 
 
 class CoursePackagingTests(unittest.TestCase):
+    def test_android_build_validates_endpoint_before_packaging(self):
+        spec = importlib.util.spec_from_file_location(
+            "android_build", ROOT / "apps/android/build_sdk.py"
+        )
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        self.assertEqual(
+            build.validate_endpoint("https://LOCK.example:443/"), "https://lock.example"
+        )
+        self.assertEqual(build.validate_endpoint("https://[::1]:8443/"), "https://[::1]:8443")
+        for value in (
+            "http://lock",
+            "https://@lock",
+            "https://lock:",
+            "https://lock?",
+            "https://lock#",
+            "https://lock:0",
+            "https://lock:65536",
+            "https://bad host",
+            "https://bad_host",
+            "https://lock/a",
+            "https://lock\n.example",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                build.validate_endpoint(value)
+
     def test_rejected_pad_export_never_publishes_a_model_or_blocks_retry(self):
         spec = importlib.util.spec_from_file_location("course_pad", ROOT / "deploy/export_pad.py")
         pad = importlib.util.module_from_spec(spec)
@@ -78,11 +106,50 @@ class CoursePackagingTests(unittest.TestCase):
             self.assertFalse(archive.exists())
             (folder / old).write_bytes(b"legacy")
             backup.backup(source, archive, folder)
+            if os.name != "nt":
+                self.assertEqual(archive.stat().st_mode & 0o077, 0)
             restored = Path(tmp) / "restore"
             backup.restore(archive, restored)
             self.assertEqual({p.name for p in (restored / "captures").iterdir()}, {old})
             with self.assertRaises(FileExistsError):
                 backup.backup(source, archive, folder)
+
+    def test_restore_never_publishes_empty_or_partially_verified_files(self):
+        spec = importlib.util.spec_from_file_location("course_backup", ROOT / "deploy/backup.py")
+        backup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backup)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            archive = root / "snapshot.zip"
+            target = root / "restored"
+            database = source / "smart_lock.db"
+            database.touch()
+            with self.assertRaises(ValueError):
+                backup.backup(source, archive)
+            with closing(sqlite3.connect(database)) as con, con:
+                con.execute("CREATE TABLE example(id INTEGER)")
+            (source / "manifest.json").write_text("conflict")
+            with self.assertRaises(ValueError):
+                backup.backup(source, archive)
+            self.assertFalse(archive.exists())
+            raw = database.read_bytes()
+            for name in ("a/../b", "captures/b.jpg", "C:/example"):
+                with zipfile.ZipFile(archive, "w") as out:
+                    out.writestr("smart_lock.db", raw)
+                    out.writestr(name, b"damaged")
+                    out.writestr(
+                        "manifest.json",
+                        json.dumps(
+                            {"smart_lock.db": hashlib.sha256(raw).hexdigest(), name: "0" * 64}
+                        ),
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "checksum mismatch" if name.startswith("captures") else "Unsafe"
+                ):
+                    backup.restore(archive, target)
+                self.assertEqual(list(target.iterdir()), [])
 
     def test_evidence_lifecycle_and_authenticated_artifact_list(self):
         with patch.dict(sys.modules, {"package_release": PACKAGE}):

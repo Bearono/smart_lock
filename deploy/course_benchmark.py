@@ -45,7 +45,8 @@ def benchmark(iterations):
     key = os.urandom(32)
     tea_key = (0x1A2B3C4D, 0x54657687, 0x98A9BACB, 0xDCEDFE0F)
     cipher = AESGCM(key)
-    for size in (128, 4096, 16384):
+
+    def measure_size(size):
         values = tuple(range(size // 4))
         encoded = xxtea_words(values, tea_key)
         add("XXTEA encrypt (Python, unauthenticated)", lambda: xxtea_words(values, tea_key), size)
@@ -66,6 +67,10 @@ def benchmark(iterations):
             lambda: cipher.decrypt(nonce, ciphertext, b"course benchmark"),
             size,
         )
+
+    for size in (128, 4096, 16384):
+        measure_size(size)
+
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public, secret = private.public_key(), os.urandom(32)
     wrapped = public.encrypt(secret, oaep())

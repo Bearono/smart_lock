@@ -51,7 +51,7 @@ export function entryReason(reason: string | null) {
     ACTUATOR_UNAVAILABLE: '锁具不可用',
     FEEDBACK_MISMATCH: '锁具反馈与指令不符',
     ACTUATION_FAILED: '锁具执行失败',
-    COMMAND_INTERRUPTED: '执行中断'
+    COMMAND_INTERRUPTED: '执行中断或反馈未确认'
   }
   return reason ? labels[reason] || '请核查事件详情' : ''
 }

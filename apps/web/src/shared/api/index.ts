@@ -1,5 +1,5 @@
-import axios from 'axios'
-import { parseDevice, parseDevices } from './contracts.ts'
+import axios, { type AxiosResponse } from 'axios'
+import { parseDevice, parseDevices, type Device } from './contracts.ts'
 import { clearAccount } from '../lib/account.ts'
 import type { Alarm } from './records'
 
@@ -78,13 +78,13 @@ export const auth = {
 }
 
 export const lock = {
-  getCommand: (commandId: string) =>
-    api.get(`/api/lock/commands/${encodeURIComponent(commandId)}`, { timeout: 5000 }),
-  getTokenCommand: (unlockToken: string, deviceId: string | undefined) =>
+  getCommand: (commandId: string, signal?: AbortSignal) =>
+    api.get(`/api/lock/commands/${encodeURIComponent(commandId)}`, { timeout: 5000, signal }),
+  getTokenCommand: (unlockToken: string, deviceId: string | undefined, signal?: AbortSignal) =>
     api.post(
       '/api/lock/command-status',
       { unlock_token: unlockToken, device_id: deviceId },
-      { timeout: 5000 }
+      { timeout: 5000, signal }
     ),
   consumeToken: (unlockToken: string, deviceId: string | undefined) =>
     api.post('/api/lock/unlock-token/verify', { unlock_token: unlockToken, device_id: deviceId }),
@@ -94,17 +94,18 @@ export const lock = {
     })
 }
 
-export const device = {
-  getStatus: async (deviceId?: string) => {
-    const response = await api.get('/api/device/status', {
-      params: deviceId ? { device_id: deviceId } : undefined
-    })
-    return {
-      ...response,
-      data: deviceId ? parseDevice(response.data) : parseDevices(response.data)
-    }
+async function getStatus(deviceId: string): Promise<AxiosResponse<Device>>
+async function getStatus(): Promise<AxiosResponse<Device[]>>
+async function getStatus(deviceId?: string): Promise<AxiosResponse<Device | Device[]>> {
+  const response = await api.get('/api/device/status', {
+    params: deviceId === undefined ? undefined : { device_id: deviceId }
+  })
+  return {
+    ...response,
+    data: deviceId === undefined ? parseDevices(response.data) : parseDevice(response.data)
   }
 }
+export const device = { getStatus }
 
 export const mfa = {
   adminUnlock: (targetUsername: string) =>
@@ -132,8 +133,8 @@ export const alarm = {
       data: { items: data, total: Number.isSafeInteger(total) && total >= 0 ? total : data.length }
     }
   },
-  update: (alarmId: number, status: string | undefined) =>
-    api.patch(`/api/alarms/${alarmId}`, { status })
+  update: (alarmId: number, status: string, expectedStatus: string) =>
+    api.patch(`/api/alarms/${alarmId}`, { status, expected_status: expectedStatus })
 }
 
 export const media = {
@@ -157,8 +158,10 @@ export const admin = {
     const url = status ? `/api/admin/users?status=${status}` : '/api/admin/users'
     return api.get(url)
   },
-  approve: (userId: number) => api.post(`/api/admin/users/${userId}/approve`),
-  reject: (userId: number) => api.post(`/api/admin/users/${userId}/reject`)
+  approve: (userId: number, expectedStatus: string) =>
+    api.post(`/api/admin/users/${userId}/approve`, { expected_status: expectedStatus }),
+  reject: (userId: number, expectedStatus: string) =>
+    api.post(`/api/admin/users/${userId}/reject`, { expected_status: expectedStatus })
 }
 
 export default api

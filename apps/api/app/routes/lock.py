@@ -14,7 +14,7 @@ from app.door_commands import acknowledge, enqueue, refresh, current as current_
 from app.models import DoorCommand
 from app.security_store import load_session
 from smartlock_protocol.v2 import SecureResponse
-from app.validation import pagination, text_field
+from app.validation import pagination, text_field, valid_row_id
 
 lock_bp = Blueprint("lock", __name__)
 
@@ -43,23 +43,30 @@ def verify_unlock_token():
     token = data.get("unlock_token")
     device_id = data.get("device_id")
 
-    if not isinstance(token, str) or not isinstance(device_id, str) or not device_id:
+    if (
+        not isinstance(token, str)
+        or not 1 <= len(token) <= 128
+        or not isinstance(device_id, str)
+        or not 1 <= len(device_id) <= 50
+    ):
         return jsonify({"msg": "unlock_token and device_id are required"}), 400
 
     unlock_token = UnlockToken.query.filter_by(token=token).first()
     if not unlock_token:
         return jsonify({"msg": "Invalid unlock token"}), 401
     if unlock_token.is_used:
-        return jsonify({"msg": "Unlock token already used"}), 401
-    if unlock_token.expires_at < datetime.now():
+        return jsonify(msg="Unlock token already used", code="UNLOCK_TOKEN_USED"), 401
+    if unlock_token.expires_at <= datetime.now():
         return jsonify(msg="Unlock token expired", code="UNLOCK_TOKEN_EXPIRED"), 401
     if not unlock_token.device_id or unlock_token.device_id != device_id:
         return jsonify(msg="Unlock token is not valid for this device"), 403
     user = db.session.get(User, unlock_token.user_id)
-    guest_id = (unlock_token.request_id or "").removeprefix("guest_")
+    request_id = unlock_token.request_id or ""
+    guest_id = request_id.removeprefix("guest_")
     if (
-        not unlock_token.request_id.startswith("guest_")
+        not request_id.startswith("guest_")
         or not guest_id.isdecimal()
+        or not valid_row_id(int(guest_id))
         or not valid_issuer(user, device_id)
     ):
         return jsonify(msg="Visitor authorization required"), 403
@@ -85,12 +92,15 @@ def verify_unlock_token():
         db.session.rollback()
         return jsonify(msg="Unlock token already used or expired"), 409
 
+    command = enqueue(device_id, "UNLOCKED", user.id, guest_pass=guest_pass)
+    if command is None:
+        db.session.rollback()
+        return jsonify(msg="Guest authorization revoked or expired"), 403
     device = Device.query.filter_by(device_id=device_id).first()
     if not device:
         device = Device(device_id=device_id)
         db.session.add(device)
     device.status = "UNLOCKED"
-    command = enqueue(device_id, "UNLOCKED", user.id, guest_pass_id=guest_pass.id)
     unlock_token.command_id = command.id
 
     db.session.add(
@@ -147,7 +157,7 @@ def acknowledge_command():
         return jsonify(msg="A valid command_id is required"), 400
     command = db.session.get(DoorCommand, command_id)
     if not command or command.device_id != data.get("device_id"):
-        return jsonify(msg="Command not found"), 404
+        return jsonify(msg="Command not found", command_id=command_id, receipt_accepted=False), 404
     result = acknowledge(
         command,
         data.get("status"),
@@ -157,7 +167,9 @@ def acknowledge_command():
         data.get("executed_at"),
     )
     db.session.commit()
-    return jsonify(msg=result.message), result.status_code
+    return jsonify(
+        msg=result.message, command_id=command_id, receipt_accepted=result.status_code == 200
+    ), result.status_code
 
 
 @lock_bp.route("/commands/<command_id>")
@@ -169,22 +181,7 @@ def command_status(command_id):
     user = current_user()
     if user.role != "admin" and (command.user_id != user.id or command.guest_pass_id is not None):
         return jsonify(msg="Command not found"), 404
-    status = refresh(command).status
-    db.session.commit()
-    return jsonify(
-        id=command.id,
-        status=status,
-        execution_mode=command.execution_mode,
-        execution_confirmed=status == "executed",
-        hardware_confirmed=status == "executed" and command.execution_mode == "PHYSICAL",
-        simulation_confirmed=status == "executed" and command.execution_mode == "SIMULATED",
-        expires_at=command.expires_at,
-        failure_reason=command.failure_reason,
-        receipt_status=command.receipt_status,
-        reported_status=command.reported_status,
-        executed_at=command.executed_at,
-        acknowledged_at=command.acknowledged_at,
-    ), 200
+    return command_response(command)
 
 
 @lock_bp.route("/command-status", methods=["POST"])
@@ -195,14 +192,23 @@ def capability_command_status():
     device_id = text_field(data, "device_id", maximum=50)
     capability = UnlockToken.query.filter_by(token=token, device_id=device_id).first()
     if not capability or not capability.command_id:
-        return jsonify(msg="No accepted command for this credential"), 404
+        return jsonify(
+            msg="No accepted command for this credential", code="NO_ACCEPTED_COMMAND"
+        ), 404
     command = db.session.get(DoorCommand, capability.command_id)
     if not command:
         return jsonify(msg="Command not found"), 404
-    status = refresh(command).status
+    return command_response(command)
+
+
+def command_response(command):
+    """Expose one consistent snapshot to both authorized command readers."""
+    refresh(command)
     db.session.commit()
+    status = command.status
     return jsonify(
         id=command.id,
+        device_id=command.device_id,
         status=status,
         expires_at=command.expires_at,
         execution_mode=command.execution_mode,

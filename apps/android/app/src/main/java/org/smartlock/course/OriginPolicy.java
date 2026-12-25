@@ -13,8 +13,9 @@ public final class OriginPolicy {
     private final String origin;
 
     public OriginPolicy(String value) {
-        URI uri = parse(value == null ? "" : value.trim());
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+        String address = value == null ? "" : value.trim();
+        URI uri = parse(address);
+        if (address.length() > 512 || !"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
                 || uri.getRawUserInfo() != null || uri.getRawQuery() != null
                 || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535
                 || !(uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))) {
@@ -55,7 +56,11 @@ public final class OriginPolicy {
     private static URI parse(String value) {
         try {
             if (value == null || value.indexOf('\\') >= 0) throw new URISyntaxException("", "backslash");
-            return new URI(value);
+            URI uri = new URI(value);
+            String authority = uri.getRawAuthority();
+            if (authority == null || authority.endsWith(":") || authority.indexOf('%') >= 0)
+                throw new URISyntaxException("", "Invalid authority");
+            return uri;
         } catch (URISyntaxException error) {
             throw new IllegalArgumentException("无效的 HTTPS 地址", error);
         }

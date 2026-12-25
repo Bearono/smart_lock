@@ -11,6 +11,7 @@ from .admin import admin_required
 
 
 alarm_bp = Blueprint("alarm", __name__)
+ALARM_STATES = ("pending", "resolved", "ignored")
 
 
 @alarm_bp.route("/api/trigger_alarm", methods=["POST"])
@@ -21,6 +22,8 @@ def trigger_alarm():
     message = data.get("message", "检测到异常")
     if (
         not isinstance(alarm_type, str)
+        or not alarm_type.strip()
+        or any(ord(char) < 32 for char in alarm_type)
         or not 1 <= len(alarm_type) <= 50
         or not isinstance(message, str)
         or len(message) > 200
@@ -74,16 +77,30 @@ def get_alarms():
 def update_alarm(alarm_id):
     data = request.get_json() or {}
     status = data.get("status")
-    if status not in ["pending", "resolved", "ignored"]:
+    expected = data.get("expected_status")
+    if status not in ALARM_STATES or ("expected_status" in data and expected not in ALARM_STATES):
         return jsonify({"msg": "status must be pending, resolved or ignored"}), 400
 
     alarm = db.session.get(AlarmLog, alarm_id)
     if not alarm:
         return jsonify({"msg": "Alarm not found"}), 404
 
-    alarm.status = status
-    alarm.handled_by = get_jwt_identity()
-    alarm.handled_at = datetime.now()
+    if expected is not None and alarm.status != expected:
+        return jsonify(msg="Alarm status changed", code="ALARM_CHANGED"), 409
+    if alarm.status == status:
+        return jsonify(alarm.to_dict()), 200
+    # A second operator may have handled this alarm since the dialog was opened.
+    changed = AlarmLog.query.filter_by(id=alarm_id, status=alarm.status).update(
+        {
+            "status": status,
+            "handled_by": None if status == "pending" else get_jwt_identity(),
+            "handled_at": None if status == "pending" else datetime.now(),
+        },
+        synchronize_session=False,
+    )
+    if not changed:
+        db.session.rollback()
+        return jsonify(msg="Alarm status changed", code="ALARM_CHANGED"), 409
     db.session.commit()
 
     return jsonify(alarm.to_dict()), 200

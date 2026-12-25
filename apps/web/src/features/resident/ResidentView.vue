@@ -52,8 +52,16 @@ onMounted(refresh)
             {{ enrollmentSummary(door) }}
           </p>
         </div>
-        <StatusBadge :tone="door.granted ? 'success' : 'neutral'">
-          {{ door.enabled === false ? '设备未启用' : door.granted ? '已授权' : '未授权' }}
+        <StatusBadge :tone="door.locked ? 'warning' : door.granted ? 'success' : 'neutral'">
+          {{
+            door.enabled === false
+              ? '设备未启用'
+              : door.locked
+                ? '认证已锁定'
+                : door.granted
+                  ? '已授权'
+                  : '未授权'
+          }}
         </StatusBadge>
       </article>
       <EmptyState
@@ -72,7 +80,11 @@ onMounted(refresh)
         <RouterLink to="/resident/records">全部记录</RouterLink>
       </div>
       <InlineNotice v-if="last.error.value" tone="danger">{{ last.error.value }}</InlineNotice>
-      <div v-for="entry in last.data.value" :key="entry.attempt_id" class="portal-row">
+      <div
+        v-for="entry in last.data.value"
+        :key="[entry.device_id, entry.attempt_id].join(':')"
+        class="portal-row"
+      >
         <span class="portal-icon"><AppIcon name="clock" /></span>
         <div class="row-content">
           <h3>{{ entryLabel(entry) }}</h3>

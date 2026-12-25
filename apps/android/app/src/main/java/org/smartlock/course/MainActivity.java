@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -44,7 +45,7 @@ public final class MainActivity extends Activity {
     private ScrollView connectionPage, errorPage;
     private TextView connectionStatus, errorTitle, errorDetail;
     private EditText endpoint;
-    private Button returnButton, connectButton;
+    private Button returnButton, connectButton, clearButton;
     private ProgressBar progress;
     private WebView web;
     private OriginPolicy policy;
@@ -95,7 +96,8 @@ public final class MainActivity extends Activity {
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
         String saved = getPreferences(MODE_PRIVATE).getString("endpoint", getString(R.string.default_service_url));
         endpoint.setText(saved);
-        if (!saved.isEmpty()) connect(); else showSettings(true);
+        showSettings(true);
+        if (!saved.isEmpty()) connect();
     }
 
     private void buildConnectionPage() {
@@ -128,7 +130,8 @@ public final class MainActivity extends Activity {
             if (web == null) retry(); else showSettings(false);
         });
         addAction(card, returnButton);
-        addAction(body, button("清除本机登录状态", false, this::confirmClearSession));
+        clearButton = button("清除本机登录状态", false, this::confirmClearSession);
+        addAction(body, clearButton);
         connectionPage = scroll(body);
         content.addView(connectionPage);
     }
@@ -162,13 +165,11 @@ public final class MainActivity extends Activity {
             return;
         }
         destroyWeb();
-        if (!previous.equals(selected.origin()) && !previous.isEmpty()) verificationPage = false;
-        policy = selected;
         Runnable open = () -> {
             if (destroyed) return;
+            policy = selected;
             getPreferences(MODE_PRIVATE).edit().putString("endpoint", selected.origin()).apply();
             endpoint.setText(selected.origin());
-            createWeb();
             retry();
         };
         if (!previous.isEmpty() && !previous.equals(selected.origin())) clearSession(open);
@@ -185,10 +186,7 @@ public final class MainActivity extends Activity {
         settings.setDomStorageEnabled(true); // Appearance preferences only; authentication uses HttpOnly cookies.
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setSaveFormData(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
@@ -211,6 +209,7 @@ public final class MainActivity extends Activity {
                 beginLoading();
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (view != web) return true;
                 boolean allowed = selected.allows(request.getUrl().toString());
                 if (!allowed) connectionStatus.setText("已拦截外部地址");
                 return !allowed;
@@ -302,14 +301,24 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
+    private void setClearing(boolean active) {
+        clearing = active;
+        connectButton.setEnabled(!active);
+        returnButton.setEnabled(!active);
+        clearButton.setEnabled(!active);
+        endpoint.setEnabled(!active);
+    }
+
     private void clearSession(Runnable complete) {
         verificationPage = false;
-        clearing = true;
-        connectButton.setEnabled(false);
+        setClearing(true);
+        connectionStatus.setText("正在清除本机登录状态…");
         WebStorage.getInstance().deleteAllData();
         CookieManager.getInstance().removeAllCookies(removed -> {
-            clearing = false;
-            if (!destroyed) { connectButton.setEnabled(true); complete.run(); }
+            CookieManager.getInstance().flush();
+            if (destroyed) return;
+            setClearing(false);
+            complete.run();
         });
     }
 
@@ -356,10 +365,25 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() { if (web != null) web.onPause(); CookieManager.getInstance().flush(); super.onStop(); }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
     @Override protected void onDestroy() { destroyed = true; destroyWeb(); super.onDestroy(); }
-    @Override public void onBackPressed() { navigateBack(); }
+    // Android 13+ uses the dispatcher registered in onCreate. On older
+    // releases Activity starts tracking BACK on key down, including gestures.
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (android.os.Build.VERSION.SDK_INT < 33 && keyCode == KeyEvent.KEYCODE_BACK
+                && event.isTracking() && !event.isCanceled()) {
+            navigateBack();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
     private void navigateBack() {
-        if (settingsVisible && policy != null) { showSettings(false); if (web == null) retry(); }
-        else if (!settingsVisible && !loadFailed && web != null && web.canGoBack()) web.goBack();
-        else moveTaskToBack(true);
+        if (clearing) return;
+        if (settingsVisible && policy != null) {
+            if (web == null) retry();
+            else showSettings(false);
+        } else if (!settingsVisible && !loadFailed && web != null && web.canGoBack()) {
+            web.goBack();
+        } else {
+            moveTaskToBack(true);
+        }
     }
 }

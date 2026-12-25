@@ -21,31 +21,27 @@ function nullableString(value: unknown): string | null {
   if (typeof value !== 'string') throw new Error('服务返回了无效文本')
   return value
 }
+function deviceState<T extends string>(value: unknown, allowed: readonly T[]): T | 'UNKNOWN' {
+  return allowed.find((choice) => choice === value) ?? 'UNKNOWN'
+}
 export function parseDevice(value: unknown): Device {
   const item = object(value)
-  if (typeof item.device_id !== 'string' || !item.device_id || typeof item.is_online !== 'boolean')
+  if (
+    typeof item.device_id !== 'string' ||
+    !item.device_id.trim() ||
+    typeof item.is_online !== 'boolean'
+  )
     throw new Error('设备信息不完整，请重新获取')
-  const lock = ['LOCKED', 'UNLOCKED', 'UNKNOWN'].includes(String(item.reported_status))
-    ? item.reported_status
-    : 'UNKNOWN'
-  const camera = ['ONLINE', 'OFFLINE', 'ERROR', 'UNKNOWN'].includes(String(item.camera_status))
-    ? item.camera_status
-    : 'UNKNOWN'
+  const enabled = item.enabled === undefined || item.enabled === true
   return {
     device_id: item.device_id,
     display_name: nullableString(item.display_name),
-    reported_status: lock as Device['reported_status'],
-    camera_status: camera as Device['camera_status'],
-    actuator_status: (['AVAILABLE', 'UNAVAILABLE', 'ERROR', 'UNKNOWN'].includes(
-      String(item.actuator_status)
-    )
-      ? item.actuator_status
-      : 'UNKNOWN') as Device['actuator_status'],
-    execution_mode: (['PHYSICAL', 'SIMULATED', 'UNKNOWN'].includes(String(item.execution_mode))
-      ? item.execution_mode
-      : 'UNKNOWN') as Device['execution_mode'],
-    is_online: item.is_online,
-    enabled: item.enabled === undefined || item.enabled === true,
+    reported_status: deviceState(item.reported_status, ['LOCKED', 'UNLOCKED']),
+    camera_status: deviceState(item.camera_status, ['ONLINE', 'OFFLINE', 'ERROR']),
+    actuator_status: deviceState(item.actuator_status, ['AVAILABLE', 'UNAVAILABLE', 'ERROR']),
+    execution_mode: deviceState(item.execution_mode, ['PHYSICAL', 'SIMULATED']),
+    is_online: enabled && item.is_online,
+    enabled,
     battery:
       typeof item.battery === 'number' &&
       Number.isInteger(item.battery) &&

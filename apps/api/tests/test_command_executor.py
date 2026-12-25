@@ -109,6 +109,30 @@ class CommandExecutorTests(unittest.TestCase):
             execution_mode="UNKNOWN",
         )
 
+    def test_missing_or_late_feedback_cannot_prove_an_action_failed(self):
+        def late():
+            self.now = self.command["expires_at"]
+            return "UNLOCKED"
+
+        for key, feedback, expected in (
+            ("a", OSError("feedback lost"), "UNKNOWN"),
+            ("c", module.ActuatorUnavailableError("no sensor"), "UNKNOWN"),
+            ("d", lambda: None, "UNKNOWN"),
+            ("b", late, "UNLOCKED"),
+        ):
+            self.command["id"] = key * 32
+            self.actuator.read_state.side_effect = feedback
+            self.executor.run_once()
+            self.transmitter.acknowledge_command.assert_called_with(
+                self.command["id"],
+                "unconfirmed",
+                expected,
+                failure_reason="COMMAND_INTERRUPTED",
+                execution_mode="UNKNOWN",
+            )
+            self.executor.run_once()
+        self.assertEqual(self.actuator.set_state.call_count, 4)
+
     def test_default_driver_is_explicitly_unavailable(self):
         self.executor.actuator = module.UnavailableActuator()
         self.executor.run_once()
@@ -125,6 +149,7 @@ class CommandExecutorTests(unittest.TestCase):
         self.executor.run_once()
         for fields in (
             {"expires_at": float("nan")},
+            {"expires_at": 10**400},
             {"expires_at": True},
             {"expires_at": 9999},
             {"id": "../bad"},
@@ -134,6 +159,20 @@ class CommandExecutorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.executor.run_once()
         self.actuator.set_state.assert_not_called()
+
+    def test_out_of_range_simulator_timestamps_cannot_be_recorded(self):
+        for instant in (10**400, -(10**400), float("nan"), self.command["expires_at"]):
+            with self.subTest(instant=instant), self.assertRaises(ValueError):
+                module.command_receipt(
+                    self.command,
+                    dict(
+                        id=self.command["id"],
+                        reported_status="UNLOCKED",
+                        execution_mode="SIMULATED",
+                        status="executed",
+                        executed_at=instant,
+                    ),
+                )
 
     def test_payload_conflict_does_not_reexecute(self):
         self.executor.run_once()
@@ -164,12 +203,22 @@ class CommandExecutorTests(unittest.TestCase):
         self.actuator.set_state.assert_called_once()
 
     def test_terminal_rejection_stops_receipt_retry(self):
-        response = Response()
-        response.status_code = 409
-        self.transmitter.acknowledge_command.side_effect = HTTPError(response=response)
+        self.transmitter.acknowledge_command.side_effect = module.ReceiptRejected(409)
         self.executor.run_once()
         self.executor.run_once()
         self.transmitter.acknowledge_command.assert_called_once()
+
+    def test_transport_errors_do_not_discard_an_undelivered_receipt(self):
+        failures = []
+        for status in (400, 404, 409):
+            response = Response()
+            response.status_code = status
+            failures.append(HTTPError(response=response))
+        self.transmitter.acknowledge_command.side_effect = [*failures, None]
+        for _ in range(5):
+            self.make_executor().run_once()
+        self.assertEqual(self.transmitter.acknowledge_command.call_count, 4)
+        self.actuator.set_state.assert_called_once()
 
     def test_journal_retention_never_allows_expired_reexecution(self):
         self.executor.run_once()

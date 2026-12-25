@@ -19,9 +19,13 @@ npm --prefix apps/web ci
 python manage.py check
 ```
 
+API 的快照和登录二维码已改用 OpenCV，无需安装 Pillow。快照在解码前使用 `imagesize` 检查尺寸，最多接受 400 万像素的 JPEG 或 PNG。升级时按上面的命令更新开发环境，独立 API 环境重新安装 `apps/api/requirements.txt`，容器部署需重建镜像。原生 Pi 继续使用系统相机栈。
+
+本次升级新增共享 HTTP 工具，API 和设备环境都需重新安装本仓库的 `smartlock-protocol` 3.0.1。已有数据库增加门锁轮询、通行记录和告警列表索引。Compose 启动时会执行 `init-db`。单独部署时先停止写入并备份，再从 `apps/api` 执行 `python -m flask --app run init-db`。设备账本和模拟器在启动时自动补齐索引。
+
 ## 模块与变更
 
-模块职责和依赖方向见[系统架构](architecture.md)。前端边界由 ESLint 检查，Python/Android 和目录边界由仓库检查维护。
+模块职责和依赖方向见[系统架构](architecture.md)。前端边界由 ESLint 检查，Python/Android 和目录边界由仓库检查维护。软件验收会将 Python 测试警告和 ESLint 警告视为失败。
 
 接口或数据模型变更应同步更新契约、调用方和回归测试。数据库迁移通过维护命令执行，升级步骤与回滚要求写入版本说明。
 
@@ -31,8 +35,8 @@ python manage.py check
 | ------------ | ------------------------------------------------------------ | ---------------------------------------------------------- |
 | 仓库约束     | `python manage.py check`                                     | 组件、依赖边界、链接和产物隔离                             |
 | 通用软件验收 | `python manage.py verify`                                    | 仓库约束、Python 静态检查与格式、协议 wheel、API 回归、Web 单测与构建检查 |
-| 浏览器       | Web `test:browser`、`test:integration`、`test:material`      | 布局、状态流转与真实 HTTP 集成                             |
-| Android      | `python manage.py android-test --jdk <JDK>`、`android-build` | 主应用 JVM 回归与 APK 构建                                 |
+| 浏览器       | Web `test:browser`、`test:integration`、`test:material`、`test:device-console`、`test:lock-simulator`      | 布局、状态流转与真实 HTTP 集成                             |
+| Android      | `python manage.py android-test --jdk <JDK>`、`android-build` | 主应用 JVM 回归与 APK 构建，均启用 `-Xlint:all -Werror`                                 |
 | 设备镜像     | CI 的 amd64/arm64 检查                                       | 架构、导入、模型边界与设备测试                             |
 | 实机         | [验证说明](acceptance.md)                                    | 真相机、真人、手机与模拟锁执行                             |
 

@@ -88,6 +88,9 @@ class SecureMessageReceipt(db.Model):
 
 class DoorCommand(db.Model):
     __tablename__ = "door_commands"
+    __table_args__ = (
+        db.Index("ix_command_device_status_created", "device_id", "status", "created_at"),
+    )
     id = db.Column(db.String(32), primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"))
     device_id = db.Column(db.String(50), nullable=False, index=True)
@@ -208,7 +211,10 @@ class AccessLog(db.Model):
 class AlarmLog(db.Model):
     device_id = db.Column(db.String(50))
     __tablename__ = "alarm_logs"
-    __table_args__ = (db.Index("ix_alarm_door_type_time", "device_id", "alarm_type", "timestamp"),)
+    __table_args__ = (
+        db.Index("ix_alarm_door_type_time", "device_id", "alarm_type", "timestamp"),
+        db.Index("ix_alarm_status_time_id", "status", "timestamp", "id"),
+    )
     id = db.Column(db.Integer, primary_key=True)
     timestamp = db.Column(db.DateTime, default=datetime.now)
     alarm_type = db.Column(db.String(50), nullable=False)

@@ -13,7 +13,8 @@ const activeNav = ref<HTMLElement | null>(null)
 useFloatingSelection(activeNav, () => route.path)
 const admin = computed(() => account.role === 'admin')
 const home = computed(() => workspacePath(account.role))
-const navigation = computed(() =>
+type NavigationItem = [label: string, compact: string, path: string, icon: string]
+const navigation = computed<NavigationItem[]>(() =>
   admin.value
     ? [
         ['工作台', '工作台', '/admin', 'home'],

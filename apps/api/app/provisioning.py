@@ -1,7 +1,7 @@
 """Operator-managed device identity and endpoint; device telemetry never selects URLs."""
 
 import re
-from urllib.parse import urlsplit
+from smartlock_protocol.transport import service_origin
 from flask import current_app
 from cryptography.fernet import InvalidToken
 from app.models import DeviceProvisioning
@@ -15,21 +15,7 @@ def validate_device_id(device_id):
 
 
 def validate_service_url(url):
-    parts = urlsplit(url)
-    if (
-        parts.scheme not in ("http", "https")
-        or not parts.hostname
-        or parts.username
-        or parts.password
-        or parts.query
-        or parts.fragment
-        or parts.path not in ("", "/")
-    ):
-        raise ValueError(
-            "Device URL must be an http(s) origin without credentials, path, query or fragment"
-        )
-    if parts.port is not None and not 1 <= parts.port <= 65535:
-        raise ValueError("Invalid port")
+    parts = service_origin(url, https_only=False)
     if (
         current_app.config["DEPLOYMENT_ENV"] == "production"
         and parts.scheme != "https"

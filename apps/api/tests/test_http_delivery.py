@@ -21,6 +21,9 @@ from loopback import serve
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app, db
 from app.models import FaceEnrollment
+from apps.device.command_executor import CommandExecutor, ReceiptRejected
+from apps.device.transmit import NetworkTransmitter
+from apps.lock_sim.state import StateStore
 from smartlock_protocol.v2 import SecureResponse
 from smartlock_protocol.v3 import Client as Spake2Client, Envelope as SecureEnvelope
 import time
@@ -218,57 +221,15 @@ class HTTPDeliveryTests(unittest.TestCase):
         outcome = self.enter("1" * 32)
         self.assertEqual(outcome["status"], "pending")
         command_id = outcome["command_id"]
-        spec = importlib.util.spec_from_file_location(
-            "http_executor", Path(__file__).resolve().parents[3] / "apps/device/command_executor.py"
-        )
-        executor_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(executor_module)
-        fixture = self
 
-        class HTTPTransport:
-            def sync_lock(self):
-                packet = SecureEnvelope.seal(
-                    fixture.device_session, {"device_id": "http_door"}, endpoint="/api/lock/sync"
-                )
-                reply = fixture.api("POST", "/api/lock/sync", json=packet)
-                reply.raise_for_status()
-                return SecureResponse.verify(
-                    fixture.device_session, packet["header"], "/api/lock/sync", reply.json()
-                )
+        class LoopbackTransport(NetworkTransmitter):
+            def _post(self, endpoint, body):
+                return http("POST", self.remote_url + endpoint, json=body, allow_redirects=False)
 
-            def acknowledge_command(
-                self,
-                command_id,
-                status,
-                reported_status,
-                failure_reason=None,
-                execution_mode="UNKNOWN",
-                executed_at=None,
-            ):
-                packet = SecureEnvelope.seal(
-                    fixture.device_session,
-                    dict(
-                        device_id="http_door",
-                        command_id=command_id,
-                        status=status,
-                        reported_status=reported_status,
-                        failure_reason=failure_reason,
-                        executed_at=executed_at,
-                        execution_mode=execution_mode,
-                    ),
-                    endpoint="/api/lock/ack",
-                )
-                reply = fixture.api("POST", "/api/lock/ack", json=packet)
-                reply.raise_for_status()
-                return reply.json()
-
-        sim_spec = importlib.util.spec_from_file_location(
-            "http_bolt", Path(__file__).resolve().parents[3] / "apps/lock_sim/state.py"
-        )
-        sim_module = importlib.util.module_from_spec(sim_spec)
-        sim_spec.loader.exec_module(sim_module)
+        transport = LoopbackTransport(self.backend, "http_door", self.device_password)
+        transport.security_session = self.device_session
         instant = time.time()
-        bolt = sim_module.StateStore(self.directory / "bolt.db", clock=lambda: instant)
+        bolt = StateStore(self.directory / "bolt.db", clock=lambda: instant)
 
         class SoftwareActuator:
             execution_mode = "SIMULATED"
@@ -279,13 +240,16 @@ class HTTPDeliveryTests(unittest.TestCase):
             def read_state(self):
                 return bolt.read()["reported_status"]
 
-        executor = executor_module.CommandExecutor(
-            HTTPTransport(), SoftwareActuator(), self.directory / "executions.db"
-        )
+        executor = CommandExecutor(transport, SoftwareActuator(), self.directory / "executions.db")
         executor.run_once()
         executor.run_once()
         self.assertEqual(bolt.read()["command_count"], 1)
         self.assertEqual(bolt.read()["reported_status"], "UNLOCKED")
+        with self.assertRaises(ReceiptRejected) as conflict:
+            transport.acknowledge_command(
+                command_id, "failed", "UNKNOWN", execution_mode="SIMULATED"
+            )
+        self.assertEqual(conflict.exception.status_code, 409)
         history = self.api("GET", "/api/resident/entries", headers=self.user_headers).json()[
             "items"
         ]

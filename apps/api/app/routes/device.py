@@ -31,7 +31,7 @@ def heartbeat():
         return jsonify(msg="Invalid actuator status"), 400
     if data.get("execution_mode") not in (None, "PHYSICAL", "SIMULATED", "UNKNOWN"):
         return jsonify(msg="Invalid execution mode"), 400
-    if data.get("actuator_status") == "UNAVAILABLE" and data.get("lock_status") in (
+    if data.get("actuator_status") in ("UNAVAILABLE", "ERROR") and data.get("lock_status") in (
         "LOCKED",
         "UNLOCKED",
     ):
@@ -46,15 +46,13 @@ def heartbeat():
         device = Device(device_id=device_id)
         db.session.add(device)
 
-    if data.get("lock_status") in ["LOCKED", "UNLOCKED", "UNKNOWN"]:
-        device.reported_status = data["lock_status"]
+    device.reported_status = data.get("lock_status") or "UNKNOWN"
     if data.get("battery") is not None:
         device.battery = data["battery"]
-    if data.get("camera_status"):
-        device.camera_status = data["camera_status"]
+    device.camera_status = data.get("camera_status") or "UNKNOWN"
     device.actuator_status = data.get("actuator_status") or "UNKNOWN"
     device.execution_mode = data.get("execution_mode") or "UNKNOWN"
-    if device.actuator_status == "UNAVAILABLE":
+    if device.actuator_status in ("UNAVAILABLE", "ERROR"):
         device.reported_status = "UNKNOWN"
 
     device.ip_address = address

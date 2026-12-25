@@ -23,6 +23,10 @@ def register_http_hooks(app):
     def validate_json_object():
         from flask import request, jsonify
 
+        if any(
+            type(value) is int and value > 2**63 - 1 for value in (request.view_args or {}).values()
+        ):
+            return jsonify(msg="Identifier out of range"), 400
         if not request.is_json:
             return
         try:

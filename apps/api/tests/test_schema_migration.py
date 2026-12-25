@@ -70,6 +70,29 @@ class MigrationTests(unittest.TestCase):
             backup.restore(archive, rollback)
             self.assertEqual((rollback / "smart_lock.db").read_bytes(), old.read_bytes())
 
+    def test_existing_tables_receive_polling_and_pagination_indexes_once(self):
+        from app.schema import upgrade_schema
+
+        app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://"})
+        with app.app_context():
+            expected = {
+                "door_commands": {"ix_command_device_status_created"},
+                "entry_attempts": {"ix_entry_device_time_attempt", "ix_entry_user_time_attempt"},
+                "alarm_logs": {"ix_alarm_status_time_id"},
+            }
+            for table, names in expected.items():
+                for index in db.metadata.tables[table].indexes:
+                    if index.name in names:
+                        index.drop(db.session.connection())
+            db.session.commit()
+            upgrade_schema()
+            upgrade_schema()
+            for table, names in expected.items():
+                found = {item["name"] for item in inspect(db.engine).get_indexes(table)}
+                self.assertTrue(names <= found)
+            db.session.remove()
+            db.engine.dispose()
+
     def test_old_schema_is_upgraded_without_assigning_legacy_permissions(self):
         with TemporaryDirectory() as directory, ExitStack() as cleanup:
             path = Path(directory) / "legacy.db"

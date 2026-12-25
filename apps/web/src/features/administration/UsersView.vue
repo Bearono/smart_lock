@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Member } from '../../shared/api/records'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { admin, mfa } from '../../shared/api/index.ts'
 import { useResource } from '../../shared/lib/useResource.ts'
 import { device } from '../../shared/api'
@@ -14,12 +14,7 @@ import EmptyState from '../../shared/ui/EmptyState.vue'
 import StatusBadge from '../../shared/ui/StatusBadge.vue'
 import AppDialog from '../../shared/ui/AppDialog.vue'
 const route = useRoute()
-const deviceList = useResource(
-  async () => ({
-    data: (await device.getStatus()).data as import('../../shared/api/contracts').Device[]
-  }),
-  []
-)
+const deviceList = useResource(device.getStatus, [])
 const devices = computed(() => deviceList.data.value.filter((door) => door.enabled))
 const disabledIds = computed(
   () => new Set(deviceList.data.value.filter((door) => !door.enabled).map((door) => door.device_id))
@@ -34,7 +29,7 @@ const enrollmentBusy = ref(false),
   templateName = ref(''),
   ownerConfirmed = ref(false),
   importOpen = ref(false)
-const filter = ref(route.query.status === 'pending' ? 'pending' : ''),
+const filter = ref(''),
   search = ref(''),
   selected = ref<Member | null>(null),
   pendingAction = ref<{ type: string; user: Member } | null>(null)
@@ -80,10 +75,11 @@ async function select(user: Member) {
   enrollmentDevice.value = requested
     ? devices.value.find((d) => d.device_id === requested)?.device_id || ''
     : devices.value.length === 1
-      ? devices.value[0].device_id
+      ? (devices.value[0]?.device_id ?? '')
       : ''
   enrollmentError.value = ''
-  enrollments.data.value = []
+  enrollments.reset()
+  grants.reset()
   await Promise.all([grants.load(user.id), enrollments.load(user.id)])
 }
 function openImport(user: Member) {
@@ -163,30 +159,51 @@ async function perform() {
   success.value = ''
   const { type, user } = pendingAction.value
   try {
-    if (type === 'approve') await admin.approve(user.id)
-    else if (type === 'reject') await admin.reject(user.id)
+    if (type === 'approve') await admin.approve(user.id, user.status)
+    else if (type === 'reject') await admin.reject(user.id, user.status)
     else await mfa.adminUnlock(user.username)
     pendingAction.value = null
     success.value = '操作已完成'
-    if (selected.value?.id === user.id) selected.value = null
+    if (selected.value?.id === user.id) clearSelection()
     await users.load()
   } catch (failure) {
+    if ((failure as { response?: { status?: number } })?.response?.status === 409) {
+      pendingAction.value = null
+      await refreshUsers()
+    }
     actionError.value = errorMessage(failure, '操作结果未确认，请刷新用户信息核查')
   } finally {
     actionBusy.value = false
   }
 }
+function clearSelection() {
+  selected.value = null
+  importOpen.value = false
+  grants.reset()
+  enrollments.reset()
+}
 async function refreshUsers() {
   const targetId = selected.value?.id ?? Number(route.query.user_id)
-  selected.value = null
-  await Promise.all([users.load(), deviceList.load()])
-  const target = data.value.find((member) => member.id === targetId)
+  clearSelection()
+  const [members] = await Promise.all([users.load(), deviceList.load()])
+  if (!members || selected.value || members !== data.value) return
+  const target = members.find((member) => member.id === targetId)
   if (target) await select(target)
 }
-onMounted(refreshUsers)
+watch(
+  () => [route.query.status, route.query.user_id, route.query.device_id],
+  () => {
+    filter.value = route.query.status === 'pending' ? 'pending' : ''
+    selected.value = null
+    users.reset()
+    void refreshUsers()
+  },
+  { immediate: true }
+)
 function changeFilter() {
-  selected.value = null
-  users.load()
+  clearSelection()
+  users.reset()
+  void users.load()
 }
 </script>
 <template>
@@ -197,6 +214,9 @@ function changeFilter() {
   </PageHeading>
   <div class="stack">
     <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
+    <InlineNotice v-if="!pendingAction && actionError" tone="warning">
+      {{ actionError }}
+    </InlineNotice>
     <InlineNotice v-if="success" tone="success">{{ success }}</InlineNotice>
     <div class="split-page">
       <section class="panel">

@@ -1,7 +1,6 @@
 """Delivery boundaries: explicit initialization, provisioning, isolation and recovery."""
 
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -19,7 +18,8 @@ import zipfile
 import pyotp
 from flask import Flask
 from flask_jwt_extended import create_access_token
-from PIL import Image
+import cv2
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app, db, bcrypt
@@ -383,7 +383,7 @@ class ProductBoundaryTests(unittest.TestCase):
                 password = self.provision("h" * 48)
                 _, message = Spake2Client("door_a", password).begin()
 
-                def change_before_admission(session, **kwargs):
+                def change_before_admission(session, *, operation=operation, **kwargs):
                     if operation == "rotate":
                         self.provision("i" * 48)
                     else:
@@ -440,8 +440,8 @@ class ProductBoundaryTests(unittest.TestCase):
     def test_private_images_validate_bytes_and_require_administrator(self):
         session = self.handshake(self.provision())
         self.grant()
-        output = BytesIO()
-        Image.new("RGB", (16, 16), "red").save(output, format="PNG")
+        ok, output = cv2.imencode(".png", np.full((16, 16, 3), (0, 0, 255), np.uint8))
+        self.assertTrue(ok)
 
         def upload(raw):
             packet = SecureEnvelope.seal(
@@ -450,7 +450,7 @@ class ProductBoundaryTests(unittest.TestCase):
             return self.client.post("/api/secure/upload", json=packet)
 
         self.assertEqual(upload(b"<script>not an image</script>").status_code, 400)
-        response = upload(output.getvalue())
+        response = upload(output.tobytes())
         self.assertEqual(response.status_code, 200, response.json)
         path = response.json["snapshot"]
         self.assertEqual(self.client.get(path).status_code, 401)

@@ -247,17 +247,15 @@ class SecurityHardeningTests(unittest.TestCase):
 
     def test_upload_rollback_leaves_neither_object_nor_file(self):
         import base64
-        from io import BytesIO
-        from PIL import Image
+        import cv2
+        import numpy as np
         from app.models import MediaAsset
         from app.media_ingest import save_snapshot_image
 
         with self.app.app_context():
-            data = BytesIO()
-            Image.new("RGB", (1, 1)).save(data, format="PNG")
-            saved = save_snapshot_image(
-                base64.b64encode(data.getvalue()).decode(), device_id="door_a"
-            )
+            ok, data = cv2.imencode(".png", np.zeros((1, 1, 3), np.uint8))
+            self.assertTrue(ok)
+            saved = save_snapshot_image(base64.b64encode(data).decode(), device_id="door_a")
             filename = saved.rsplit("/", 1)[1]
             db.session.flush()
             self.assertTrue(db.session.get(MediaAsset, filename).encrypted_content)
@@ -286,8 +284,20 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertEqual(
                 validate_service_url("https://192.168.1.10:5443"), "https://192.168.1.10:5443"
             )
-            with self.assertRaises(ValueError):
-                validate_service_url("http://192.168.1.10:5000")
+            self.assertEqual(validate_service_url("http://[::1]:5000/"), "http://[::1]:5000")
+            for origin in (
+                "http://192.168.1.10:5000",
+                "https://@camera",
+                "https://camera:",
+                "https://camera:0",
+                "https://cam\nera",
+                "https://camera#",
+                "https://camera?",
+                "https://camera/path",
+                "https://camera:65536",
+            ):
+                with self.subTest(origin=origin), self.assertRaises(ValueError):
+                    validate_service_url(origin)
 
     def test_authenticator_removal_requires_fresh_otp_and_revokes_login(self):
         self.assertEqual(self.post("/api/mfa/unbind/totp", {}).status_code, 400)

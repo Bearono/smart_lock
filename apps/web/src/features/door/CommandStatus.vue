@@ -31,6 +31,7 @@
 
 <script>
 import { lock } from '../../shared/api/index.ts'
+import { retryDelay, matchesDevice } from './doorFlow.js'
 import { commandLabels, normalizeCommandStatus, commandDetail } from './commandStatus.js'
 
 export default {
@@ -46,6 +47,7 @@ export default {
     executionMode: 'UNKNOWN',
     labels: commandLabels,
     timer: null,
+    controller: null,
     generation: 0
   }),
   watch: { commandId: 'start' },
@@ -53,35 +55,57 @@ export default {
     this.start()
   },
   beforeUnmount() {
+    this.controller?.abort()
     this.generation++
     clearTimeout(this.timer)
   },
   methods: {
     start() {
       clearTimeout(this.timer)
+      this.controller?.abort()
+      const controller = new AbortController()
+      this.controller = controller
       const generation = ++this.generation
       const deadline = Date.now() + 45000
       this.status = 'pending'
       this.detail = ''
       this.executionMode = 'UNKNOWN'
       const poll = async () => {
+        if (controller.signal.aborted || generation !== this.generation) return
+        if (Date.now() >= deadline) {
+          this.status = 'unknown'
+          this.$emit('settled', 'unknown')
+          return
+        }
+        let delay = 1500
         let status = 'unknown'
         let detail = ''
         let executionMode = 'UNKNOWN'
         try {
           const response = this.credential
-            ? await lock.getTokenCommand(this.credential.unlock_token, this.credential.device_id)
-            : await lock.getCommand(this.commandId)
-          status = normalizeCommandStatus(response.data)
-          detail = commandDetail(response.data)
-          executionMode = response.data.execution_mode || 'UNKNOWN'
-        } catch {
-          /* Keep querying until the bounded observation window ends. */
+            ? await lock.getTokenCommand(
+                this.credential.unlock_token,
+                this.credential.device_id,
+                controller.signal
+              )
+            : await lock.getCommand(this.commandId, controller.signal)
+          if (
+            response.data?.id === this.commandId &&
+            (!this.credential || matchesDevice(response.data, this.credential))
+          ) {
+            status = normalizeCommandStatus(response.data)
+            detail = commandDetail(response.data)
+            executionMode = response.data.execution_mode || 'UNKNOWN'
+          }
+        } catch (failure) {
+          if (failure.response?.status === 429)
+            delay = Math.max(delay, retryDelay(failure.response, Date.now()))
         }
         if (generation !== this.generation) return
         if (status === 'pending' || status === 'unknown') {
-          if (Date.now() < deadline) {
-            this.timer = setTimeout(poll, 1500)
+          const remaining = deadline - Date.now()
+          if (remaining > 0) {
+            this.timer = setTimeout(poll, Math.min(delay, remaining))
             return
           }
           status = 'unknown'

@@ -7,6 +7,7 @@ import time
 
 from flask import current_app
 import requests
+from smartlock_protocol.transport import json_object, read_limited
 
 from app.device_commands import signed_command
 from app.extensions import db
@@ -20,19 +21,17 @@ def device_request(provision, path):
     body, headers = signed_command(provision.device_id, path, {})
     # The device uploads its image through a different request and transaction.
     db.session.rollback()
-    result = requests.post(
+    with requests.post(
         url,
         data=body,
         headers=headers,
         allow_redirects=False,
+        stream=True,
         timeout=current_app.config["DEVICE_SERVICE_TIMEOUT"],
-    )
-    if result.status_code != 200:
-        raise ValueError(f"Device refused {path} (HTTP {result.status_code})")
-    reply = result.json()
-    if not isinstance(reply, dict):
-        raise ValueError("Invalid camera response")
-    return reply
+    ) as result:
+        if result.status_code != 200:
+            raise ValueError(f"Device refused {path} (HTTP {result.status_code})")
+        return json_object(read_limited(result, 16384))
 
 
 def capture_asset(provision, *, diagnostic=False):

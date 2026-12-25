@@ -46,7 +46,8 @@ def main():
     baseline = SecuritySession("baseline", "benchmark", key, time.time() + 3600)
     modern = Session("modern", "benchmark", os.urandom(32), time.time() + 3600, confirmed=True)
     results = []
-    for size in (128, 4096, 65536):
+
+    def measure_size(size):
         payload = os.urandom(size)
         business = {"image": base64.b64encode(payload).decode()}
         for name, function in (
@@ -64,6 +65,10 @@ def main():
             results.append(
                 {"name": name, "input_bytes": size, **measure(function, args.iterations)}
             )
+
+    for size in (128, 4096, 65536):
+        measure_size(size)
+
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "machine": platform.machine(),

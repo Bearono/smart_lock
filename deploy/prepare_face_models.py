@@ -1,59 +1,17 @@
 """Install pinned identity/PAD detector models; device requests never download models."""
 
 import argparse
-import hashlib
-import os
 from pathlib import Path
 import sys
-import tempfile
-import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps/device/cv/code"))
-from model_manifest import MODELS, PAD_DETECTOR_MODELS, verify_model_files
+from model_manifest import MODELS, PAD_DETECTOR_MODELS, install_model_files, verify_model_files
 
 ALL_MODELS = {**MODELS, **PAD_DETECTOR_MODELS}
 
 
 def prepare(directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    for name, (url, digest) in ALL_MODELS.items():
-        target = directory / name
-        if target.exists() or target.is_symlink():
-            verify_model_files(directory, {name: (url, digest)})
-            if os.name == "posix":
-                target.chmod(0o644)
-            continue
-        temporary = None
-        try:
-            with (
-                urllib.request.urlopen(url, timeout=45) as response,
-                tempfile.NamedTemporaryFile(dir=directory, delete=False) as output,
-            ):
-                temporary = Path(output.name)
-                size = 0
-                while chunk := response.read(65536):
-                    size += len(chunk)
-                    if size > 20 * 1024 * 1024:
-                        raise ValueError("Model exceeds download size limit")
-                    output.write(chunk)
-                output.flush()
-                os.fsync(output.fileno())
-            with temporary.open("rb") as source:
-                if hashlib.file_digest(source, "sha256").hexdigest() != digest:
-                    raise ValueError(f"Download checksum mismatch: {name}")
-            if os.name == "posix":
-                temporary.chmod(0o644)
-            try:
-                if os.name == "nt":
-                    os.rename(temporary, target)  # Windows refuses an existing destination.
-                else:
-                    os.link(temporary, target)
-            except FileExistsError:
-                # Another installer may have published the same verified model.
-                verify_model_files(directory, {name: (url, digest)})
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink()
+    install_model_files(directory, ALL_MODELS, repair_permissions=True)
     verify_model_files(directory, ALL_MODELS)
 
 

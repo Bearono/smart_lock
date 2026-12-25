@@ -4,7 +4,9 @@ from datetime import datetime, timedelta
 import hashlib
 import secrets
 import base64
-from io import BytesIO
+
+import cv2
+import numpy as np
 
 import pyotp
 import qrcode
@@ -155,13 +157,21 @@ def prelogin():
                 name=user.username, issuer_name="SmartLock"
             ),
         )
-    db.session.commit()
-    if binding:
-        output = BytesIO()
-        qrcode.make(result["qr_uri"]).save(output, format="PNG")
-        result["qr_image"] = "data:image/png;base64," + base64.b64encode(output.getvalue()).decode(
-            "ascii"
+        qr = qrcode.QRCode()
+        qr.add_data(result["qr_uri"])
+        modules = np.asarray(qr.get_matrix(), dtype=np.uint8)
+        pixels = cv2.resize(
+            (1 - modules) * 255,
+            None,
+            fx=qr.box_size,
+            fy=qr.box_size,
+            interpolation=cv2.INTER_NEAREST,
         )
+        ok, png = cv2.imencode(".png", pixels)
+        if not ok:
+            raise RuntimeError("Cannot render enrollment QR code")
+        result["qr_image"] = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    db.session.commit()
     return jsonify(result), 200
 
 

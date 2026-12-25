@@ -1,7 +1,12 @@
 """Pinned face detector assets, verified before loading in production."""
 
 import hashlib
+import os
 from pathlib import Path
+import tempfile
+import urllib.request
+
+MAX_MODEL_BYTES = 20 * 1024 * 1024
 
 MODELS = {
     "deploy.prototxt": (
@@ -34,9 +39,62 @@ def verify_model_files(directory, manifest):
     directory = Path(directory)
     for name, (_, digest) in manifest.items():
         path = directory / name
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 20 * 1024 * 1024:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MODEL_BYTES:
             raise ValueError(f"Missing or invalid face model: {name}")
         with path.open("rb") as source:
             actual = hashlib.file_digest(source, "sha256").hexdigest()
         if actual != digest:
             raise ValueError(f"Face model checksum mismatch: {name}")
+
+
+def install_model_files(directory, manifest, *, repair_permissions=False):
+    """Publish only verified files, never overwriting a concurrent installation."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, (url, digest) in manifest.items():
+        target = directory / name
+        if target.exists() or target.is_symlink():
+            verify_model_files(directory, {name: (url, digest)})
+            if repair_permissions and os.name == "posix":
+                target.chmod(0o644)
+            continue
+        temporary = None
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=45) as response,
+                tempfile.NamedTemporaryFile(dir=directory, delete=False) as output,
+            ):
+                temporary = Path(output.name)
+                size = 0
+                while chunk := response.read(65536):
+                    size += len(chunk)
+                    if size > MAX_MODEL_BYTES:
+                        raise ValueError("Model exceeds download size limit")
+                    output.write(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+            with temporary.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != digest:
+                    raise ValueError(f"Download checksum mismatch: {name}")
+            if os.name == "posix":
+                temporary.chmod(0o644)
+            try:
+                if os.name == "nt":
+                    os.rename(temporary, target)  # Windows refuses an existing destination.
+                else:
+                    os.link(temporary, target)
+            except FileExistsError:
+                # Another installer may have published the same verified model.
+                verify_model_files(directory, {name: (url, digest)})
+        finally:
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
+
+
+def model_inputs(*paths):
+    """Use OpenCV's buffer overload for Unicode Windows paths, avoiding a shared cache."""
+    if os.name == "nt" and any(not str(path).isascii() for path in paths):
+        import numpy as np
+
+        return tuple(np.fromfile(path, dtype=np.uint8) for path in paths)
+    return tuple(str(path) for path in paths)

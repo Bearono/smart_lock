@@ -177,6 +177,8 @@ docker compose -f compose.device.yaml -f compose.device.tls.yaml -f compose.devi
 
 ## 升级、备份与恢复
 
+后台备份在归档根目录保留 `manifest.json` 用于校验，遇到同名源文件或空数据库会停止。恢复时边解压边校验文件，全部文件和数据库检查通过后才替换空目录。
+
 每个恢复点记录提交、镜像标识和采集时间。先暂停现场通行和管理操作，在 Pi 执行 `systemctl --user stop smart-lock-device`（USB 部署停止设备 Compose 项目），再在电脑执行 `python manage.py stack stop` 停止后台、通知与模拟器。保持所有写入方停止，直到以下四部分全部备份完毕。
 
 | 部分 | 需要一并保存的数据 |

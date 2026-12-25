@@ -132,11 +132,12 @@ def diagnostic_capture():
 
 @app.route("/capture_and_send", methods=["POST"])
 def upload_raw_image():
-    frame = camera.capture_frame()
+    # The cached preview and the capture in flight may predate the shutter.
+    frame = camera.next_after(camera.cursor() + 1)
     if frame is None:
-        return jsonify({"status": "error", "message": "Unable to capture image frame"}), 500
+        return jsonify({"status": "error", "message": "Unable to capture image frame"}), 503
 
-    upload_result = transmitter.upload_image(frame)
+    upload_result = transmitter.upload_image(frame.image)
     backend_status = int(upload_result.get("http_status") or 200)
     status_code = backend_status if backend_status >= 400 else 200
     return (

@@ -1,6 +1,7 @@
 """Role-specific sessions, enrollment confirmation and migration on disposable SQLite."""
 
 from datetime import datetime, timedelta
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
@@ -133,6 +134,41 @@ class ResidentWorkflowTests(unittest.TestCase):
             self.client.get("/api/account/session", headers=self.resident_headers).status_code, 401
         )
 
+    def test_stale_decision_cannot_override_another_admin_and_retry_is_idempotent(self):
+        from app.models import AccessLog
+
+        base = f"/api/admin/users/{self.resident_id}"
+
+        def review(action, expected):
+            return self.client.post(
+                base + "/" + action, json={"expected_status": expected}, headers=self.admin_headers
+            )
+
+        self.assertEqual(review("reject", "approved").status_code, 200)
+        with self.app.app_context():
+            version = db.session.get(User, self.resident_id).auth_version
+        self.assertEqual(review("approve", "approved").status_code, 409)
+        self.assertEqual(review("reject", "rejected").status_code, 200)
+        with self.app.app_context():
+            user = db.session.get(User, self.resident_id)
+            self.assertEqual((user.status, user.auth_version), ("rejected", version))
+            self.assertEqual(
+                AccessLog.query.filter_by(action="ADMIN_REJECT_USER_resident").count(), 1
+            )
+
+    def test_bad_user_filter_never_falls_back_to_all_enrollments(self):
+        for value in ("", "abc", "-1", "0", "123456789012345678901", "1&user_id=2"):
+            response = self.client.get(
+                "/api/admin/enrollments?user_id=" + value, headers=self.admin_headers
+            )
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/users/123456789012345678901/devices", headers=self.admin_headers
+            ).status_code,
+            400,
+        )
+
     def test_reapproval_requires_a_fresh_resident_session(self):
         for action in ("reject", "approve"):
             result = self.client.post(
@@ -177,6 +213,7 @@ class ResidentWorkflowTests(unittest.TestCase):
             db.session.commit()
         self.assertTrue(devices()["has_locked_binding"])
         change_grant(True)
+        self.assertTrue(self.overview()["doors"][0]["locked"])
         for data in ({}, {"device_id": "door_a"}):
             self.assertEqual(
                 self.client.post(
@@ -229,6 +266,8 @@ class ResidentWorkflowTests(unittest.TestCase):
         self.client.post("/api/resident/enrollments", json={}, headers=self.resident_headers)
         ref = self.overview()["request_ref"]
 
+        from app.routes.enrollments import device_operation as operate
+
         def device(door, origin, operation, payload):
             if operation == "prepare":
                 self.assertFalse(self.overview()["pending_request"])
@@ -241,8 +280,9 @@ class ResidentWorkflowTests(unittest.TestCase):
                 return "a" * 64
             response = requests.Response()
             response.status_code = 409
-            response._content = b'{"code":"ENROLLMENT_EXPIRED"}'
-            response.raise_for_status()
+            response.raw = BytesIO(b'{"code":"ENROLLMENT_EXPIRED"}')
+            with patch("app.routes.enrollments.requests.post", return_value=response):
+                return operate(door, origin, operation, payload)
 
         with patch("app.routes.enrollments.device_operation", side_effect=device):
             failed = self.client.post(
@@ -285,17 +325,18 @@ class ResidentWorkflowTests(unittest.TestCase):
             result = requests.Response()
             if path.endswith("activate") and len(seen) == 3:
                 result.status_code = 409
-                result._content = b'{"msg":"Camera is busy"}'
+                result.raw = BytesIO(b'{"msg":"Camera is busy"}')
                 return result
             result.status_code = 200
-            result._content = json.dumps(dict(attempt=msg["attempt"], revision=revision)).encode()
+            raw = json.dumps(dict(attempt=msg["attempt"], revision=revision)).encode()
+            result.raw = BytesIO(raw)
             result.headers["X-Enrollment-Proof"] = signature(
                 key,
                 "RESPONSE",
                 path,
                 headers["X-Command-Time"],
                 headers["X-Command-Nonce"],
-                result.content,
+                raw,
             )
             return result
 

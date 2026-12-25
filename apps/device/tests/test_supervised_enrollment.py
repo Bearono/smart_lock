@@ -64,6 +64,19 @@ class SupervisedEnrollmentTests(unittest.TestCase):
             self.assertEqual(self.command("prepare").status_code, 422)
         self.assertEqual(self.target.read_bytes(), old)
 
+    def test_expiry_discards_prepared_sample_even_without_activation(self):
+        with (
+            patch("enrollment.time") as clock,
+            patch("enrollment.capture_candidate", return_value=np.ones(128)),
+        ):
+            clock.monotonic.return_value = 10
+            revision = self.command("prepare").json["revision"]
+            self.assertTrue(self.active())
+            clock.monotonic.return_value = 70
+            self.assertFalse(self.active())
+            self.assertEqual(self.command("activate", revision=revision).status_code, 409)
+            self.assertFalse(self.target.exists())
+
     def test_inference_finishing_after_capture_budget_never_stages_a_template(self):
         # Three valid samples; the final inference finishes after the request's time budget.
         camera = Mock()

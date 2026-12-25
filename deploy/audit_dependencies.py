@@ -45,7 +45,7 @@ def audit(output):
             "sources": packages[(name, version)],
             "advisories": sorted({item["id"] for item in row.get("vulns", [])}),
         }
-        for (name, version), row in zip(pairs, rows)
+        for (name, version), row in zip(pairs, rows, strict=True)
     ]
     report = {
         "observed_at": datetime.now(timezone.utc).isoformat(),

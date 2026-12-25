@@ -91,6 +91,7 @@ onMounted(() => {
           <div>
             <h3>{{ door.display_name || door.device_id }}</h3>
             <p class="subtext">{{ enrollmentSummary(door) }}</p>
+            <p v-if="door.locked" class="subtext">设备认证已锁定，请联系管理员解除。</p>
           </div>
           <button
             v-if="door.request_ref"

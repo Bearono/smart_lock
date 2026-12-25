@@ -324,6 +324,37 @@ class DeviceRecoveryTests(unittest.TestCase):
         self.assertEqual(result["http_status"], 401)
         self.assertEqual(post.call_count, 2)
 
+    def test_receipt_requires_a_decision_for_the_same_command(self):
+        command_id = "b" * 32
+        accepted = {"command_id": command_id, "receipt_accepted": True}
+        rejected = {"command_id": command_id, "receipt_accepted": False}
+
+        def send(status, payload):
+            with patch.object(
+                self.transmitter, "_post", return_value=self.response(status, payload)
+            ):
+                return self.transmitter.acknowledge_command(command_id, "executed", "UNLOCKED")
+
+        self.transmitter.security_session = self.session
+        for payload in (
+            accepted,
+            {"msg": "Acknowledgement recorded"},
+            {"msg": "Acknowledgement already recorded"},
+        ):
+            self.assertEqual(send(200, payload), payload)
+        for payload in ({}, rejected, dict(accepted, command_id="c" * 32)):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                send(200, payload)
+        for status in (400, 404, 409):
+            with self.subTest(status=status):
+                with self.assertRaises(self.module.ReceiptRejected) as error:
+                    send(status, rejected)
+                self.assertEqual(error.exception.status_code, status)
+                with self.assertRaises(requests.HTTPError):
+                    send(status, dict(rejected, command_id="c" * 32))
+        with self.assertRaises(requests.HTTPError):
+            send(400, {"code": "SECURE_MESSAGE_REPLAY"})
+
 
 if __name__ == "__main__":
     unittest.main()
