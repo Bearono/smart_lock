@@ -30,6 +30,7 @@ jobs:
       - run: ruff check apps packages deploy tools manage.py
       - run: ruff format --check apps packages deploy tools manage.py
       - run: python tools/verify_protocol_package.py --output /tmp/protocol-wheel
+      - run: python tools/inventory.py --output /tmp/sbom.cdx.json
       - run: python tools/audit_dependencies.py --output /tmp/dependency-audit.json
       - run: python -B -W error -m unittest discover -s apps/api/tests -p 'test_*.py' -v
       - name: Verify concurrent API operations, media retention and SQLite recovery
@@ -38,7 +39,10 @@ jobs:
         if: always()
         with:
           name: operations-review
-          path: /tmp/operations.json
+          path: |
+            /tmp/operations.json
+            /tmp/sbom.cdx.json
+            /tmp/dependency-audit.json
           if-no-files-found: ignore
   frontend:
     runs-on: ubuntu-latest
@@ -155,6 +159,9 @@ jobs:
       - run: python deploy/simulated_lock.py init
       - run: docker compose -f deploy/compose/lock-sim.yaml up -d --build --wait
       - run: python tools/verify_lock_sim.py --output /tmp/arm-lock-verification.json
+      - name: Reject simulator startup diagnostics
+        shell: bash
+        run: docker compose -f deploy/compose/lock-sim.yaml logs --no-color lock-sim | python tools/check_runtime.py
       - if: always()
         run: docker compose -f deploy/compose/lock-sim.yaml logs --tail=50
       - if: always()

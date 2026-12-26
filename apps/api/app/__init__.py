@@ -13,6 +13,7 @@ def create_app(config_overrides=None):
     from app.routes import register_routes
     from app.commands import register_commands
     from app.schema import upgrade_schema
+    from app.database import configure_engine
 
     app = Flask(__name__, static_folder=None)
     app.config.from_object(Config)
@@ -20,6 +21,8 @@ def create_app(config_overrides=None):
         app.config.update(config_overrides)
     configure(app)
     db.init_app(app)
+    with app.app_context():
+        configure_engine(db.engine)
     bcrypt.init_app(app)
     jwt.init_app(app)
     register_http_hooks(app)

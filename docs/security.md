@@ -33,6 +33,8 @@
 
 ## 静态数据与密钥
 
+生产库在首次校验后绑定应用和 JWT 两把密钥。生产迁移复核绑定和外键，错误密钥、已登记但丢失的校验记录都会阻止继续使用。依照 [OWASP 密钥管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)区分计划轮换和事件恢复，具体命令见[离线换钥与灾难恢复](operations.md#离线换钥与灾难恢复)。校验记录用于发现配置错误，无法防御拥有数据库与密钥写权限的管理员。生产环境按 [SQLAlchemy 参数隐藏选项](https://docs.sqlalchemy.org/en/20/core/engines.html#hiding-parameters)限制异常中出现绑定值，仍须限制日志读取权限。
+
 - MFA 凭据由随机化 Fernet 认证加密后落库，领域代码读取时解密；与设备会话存储使用不同用途派生。生产读取未迁移明文直接失败。
 - 私有快照以 AES-256-GCM 加密并与元数据同事务写入数据库，独立用途密钥、随机 96 位 nonce，AAD 绑定文件名及设备。鉴权通过后才解密发送；错密钥、错设备、换文件名和密文篡改均拒绝。
 - SECRET_KEY 与 JWT_SECRET_KEY 必须独立、持久、至少 32 字节且由安全随机数产生。长度校验之外，还必须保证密钥生成过程的随机性。密钥文件不进 Git、镜像和公开交付包。

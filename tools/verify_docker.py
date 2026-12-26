@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+from check_runtime import check_runtime
 from package_release import ROOT, release_evidence, source_digest, source_hashes
 
 
@@ -61,6 +62,7 @@ def check_simulator(run, project, image, output, root):
             "--output",
             str(output / "simulator.json"),
         )
+        check_runtime(run(*compose, "logs", "--no-color", "lock-sim", capture=True))
     finally:
         run(*compose, "down", "--volumes")
 
@@ -91,6 +93,7 @@ def verify(output, evidence=None):
                 timeout=1800,
                 text=True,
                 stdout=subprocess.PIPE if capture else None,
+                stderr=subprocess.STDOUT if capture else None,
             )
             return result.stdout.strip() if capture else None
 
@@ -144,6 +147,10 @@ def verify(output, evidence=None):
         )
         check_simulator(run, project, simulator, report, root)
 
+    if hashes != source_hashes():
+        raise ValueError("Source changed during Docker review")
+    if evidence:
+        release_evidence(evidence, hashes)
     (report / "passed.json").write_text(
         json.dumps(
             {
@@ -155,6 +162,7 @@ def verify(output, evidence=None):
                     "device-tests",
                     "tls-stack",
                     "arm64-simulator",
+                    "service-logs",
                 ],
             },
             indent=2,

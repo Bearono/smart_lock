@@ -13,10 +13,13 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import pyotp
 import requests
+
+from check_runtime import check_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,6 +74,7 @@ def verify(
         env = dict(
             os.environ,
             COMPOSE_PROFILES="",
+            SMART_LOCK_DATA_VOLUME=project + "_data",
             SMART_LOCK_WEB_PORT="0",
             SMART_LOCK_TLS_PORT="0",
             SMART_LOCK_TLS_BIND_IP="127.0.0.1",
@@ -97,6 +101,8 @@ def verify(
                     log.write(result.stdout + result.stderr)
             if result.returncode:
                 raise RuntimeError("Disposable Compose operation failed: " + " ".join(args[:2]))
+            if args[0] == "logs":
+                return result.stdout + result.stderr
             return result.stdout
 
         def check(name, condition):
@@ -365,19 +371,76 @@ with app.app_context():
                 "revocation persists across workers and restart",
                 get("/api/account/session").status_code == 401,
             )
+            # The fixture was created with mail disabled. Never route to an external relay.
+            env.update(
+                COMPOSE_PROFILES="notifications",
+                SMTP_SERVER="127.0.0.1",
+                SMTP_PORT="465",
+                SENDER_EMAIL="sender@example.invalid",
+                RECEIVER_EMAIL="receiver@example.invalid",
+                SENDER_PASSWORD=secrets.token_hex(16),
+            )
+            compose(
+                "up",
+                "-d",
+                "--no-deps",
+                "--no-build",
+                "--wait",
+                "--wait-timeout",
+                "90",
+                "notifications",
+            )
+            check(
+                "notification worker passes its queue heartbeat",
+                "notifications" in compose("ps", "--services", "--status", "running").splitlines(),
+            )
             # No writers may run during a real offline backup, even in this disposable project.
-            compose("stop", "web", "backend")
+            compose("stop", "web", "backend", "notifications")
+            check_runtime(
+                compose(
+                    "logs", "--no-color", "backend", "web", "notifications", "init", private=True
+                )
+            )
+            report["checks"].append(
+                "no service warnings or errors after restart and worker shutdown"
+            )
+            # Match the operator procedure. A 0700 host directory is not traversable by
+            # the unprivileged container UID on a native Linux bind mount.
+            new_keys = temporary / "next"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "deploy/init_secrets.py"),
+                    "--directory",
+                    str(new_keys),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
             recovered = compose(
                 "run",
                 "--rm",
                 "--no-deps",
                 "-T",
+                "-v",
+                f"{new_keys / 'app_key'}:/run/next/app_key:ro",
+                "-v",
+                f"{new_keys / 'jwt_key'}:/run/next/jwt_key:ro",
                 "init",
                 "sh",
                 "-ec",
-                "python /app/backup.py backup /tmp/offline.zip && python /app/backup.py verify /tmp/offline.zip",
+                "python /app/backup.py backup /tmp/offline.zip && "
+                "python /app/backup.py verify /tmp/offline.zip && "
+                "python /app/backup.py rotate /tmp/offline.zip --mode recovery "
+                "--output /tmp/recovered.zip --next-secrets /run/next && "
+                "mkdir /data/review-copy && SECRET_KEY_FILE=/run/next/app_key "
+                "JWT_SECRET_KEY_FILE=/run/next/jwt_key python /app/backup.py install "
+                "/tmp/recovered.zip --data /data/review-copy --mode recovery",
             )
-            counts = json.loads(recovered.splitlines()[-1])["records"]
+            cutover = json.loads(recovered.splitlines()[-1])
+            check("fresh secrets and recovery hold", cutover["quarantined"] is True)
+            counts = cutover["records"]
             check(
                 "offline backup read with container secrets",
                 counts["users"] == 2

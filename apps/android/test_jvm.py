@@ -1,6 +1,7 @@
 """Compile and run the door client's origin and inline-image policy tests."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -15,9 +16,13 @@ def main():
     parser.add_argument("--hamcrest", type=Path, default=ROOT / ".tools/hamcrest-core-1.3.jar")
     args = parser.parse_args()
     jars = [args.junit.resolve(), args.hamcrest.resolve()]
-    for jar in jars:
-        if not jar.is_file():
-            raise FileNotFoundError(f"Install the pinned test dependency: {jar}")
+    digests = (
+        "8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3",
+        "66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9",
+    )
+    for jar, digest in zip(jars, digests, strict=True):
+        if not jar.is_file() or hashlib.sha256(jar.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Install the pinned test dependency: {jar}")
     output = ROOT / "app/build/jvm-test"
     output.mkdir(parents=True, exist_ok=True)
     main = ROOT / "app/src/main/java/org/smartlock/course"

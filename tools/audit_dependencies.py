@@ -4,26 +4,13 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import re
+from inventory import pinned_python
 
 import requests
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCES = (
-    "apps/api/requirements.lock",
-    "apps/lock_sim/requirements.txt",
-    "apps/device/requirements.pi.txt",
-    "deploy/docker/device.Dockerfile",
-)
-
 
 def audit(output):
-    packages = {}
-    for name in SOURCES:
-        for package, version in re.findall(
-            r"([A-Za-z0-9_-]+)==([A-Za-z0-9.+]+)", (ROOT / name).read_text(encoding="utf-8")
-        ):
-            packages.setdefault((package, version), []).append(name)
+    packages = pinned_python()
     pairs = sorted(packages)
     response = requests.post(
         "https://api.osv.dev/v1/querybatch",
@@ -50,7 +37,7 @@ def audit(output):
     ]
     report = {
         "observed_at": datetime.now(timezone.utc).isoformat(),
-        "scope": "Pinned backend, simulator and device Python packages; excludes OS packages, native camera stack and unpinned transitive dependencies",
+        "scope": "Pinned backend, simulator, verification and device Python packages; excludes OS packages, native camera stack and unpinned transitive dependencies",
         "provider": "https://osv.dev",
         "results": results,
         "passed": not any(item["advisories"] for item in results),

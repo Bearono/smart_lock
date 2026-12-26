@@ -9,7 +9,7 @@ import tempfile
 import time
 import os
 import re
-from contextlib import closing
+from contextlib import closing, contextmanager
 import zipfile
 
 
@@ -42,6 +42,8 @@ def legacy_captures(database):
 
 
 def backup(source, archive, captures=None):
+    if Path(archive).is_symlink():
+        raise ValueError("Unsafe archive destination")
     source, archive = Path(source).resolve(), Path(archive).resolve()
     check_database(source / "smart_lock.db")
     if archive.is_relative_to(source):
@@ -59,10 +61,14 @@ def backup(source, archive, captures=None):
         with zipfile.ZipFile(staged) as completed:
             if completed.testzip() is not None:
                 raise ValueError("Backup archive integrity check failed")
-        if os.name == "nt":
-            staged.rename(archive)  # MoveFile refuses an existing destination.
-        else:
-            os.link(staged, archive)
+        _publish(staged, archive)
+
+
+def _publish(staged, archive):
+    if os.name == "nt":
+        staged.rename(archive)
+    else:
+        os.link(staged, archive)  # Refuses to replace a file created during verification.
 
 
 def validate_name(name):
@@ -126,12 +132,19 @@ def restore(archive, target):
             raise
 
 
+def _unique_entries(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate backup manifest entries")
+    return result
+
+
 def _extract_verified(archive, target):
     with zipfile.ZipFile(archive) as source:
         names = source.namelist()
         if len(names) != len(set(names)):
             raise ValueError("Duplicate backup entries")
-        manifest = json.loads(source.read("manifest.json"))
+        manifest = json.loads(source.read("manifest.json"), object_pairs_hook=_unique_entries)
         if not isinstance(manifest, dict) or "smart_lock.db" not in manifest:
             raise ValueError("Invalid backup manifest")
         if set(names) != set(manifest) | {"manifest.json"}:
@@ -155,9 +168,31 @@ def _extract_verified(archive, target):
                 raise ValueError("Backup checksum mismatch")
 
 
+@contextmanager
+def _storage(data, keys, *, writable=False):
+    from app import create_app, db
+
+    mode = "rw" if writable else "ro"
+    uri = (data / "smart_lock.db").as_uri()
+    config = {
+        "DEPLOYMENT_ENV": "production",
+        "AUTO_INIT_DB": False,
+        "SQLALCHEMY_DATABASE_URI": f"sqlite:///{uri}?mode={mode}&uri=true",
+        "UPLOAD_FOLDER": str(data / "captures"),
+    }
+    if keys is not None:
+        config["SECRET_KEY"], config["JWT_SECRET_KEY"] = keys
+    app = create_app(config)
+    with app.app_context():
+        try:
+            yield
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+
+
 def verify_archive(archive, *, keys=None):
     """Exercise a current release with production storage checks on a private temporary copy."""
-    from app import create_app, db
     from app.restore_validation import validate_records
 
     start = time.monotonic()
@@ -165,22 +200,8 @@ def verify_archive(archive, *, keys=None):
         data = Path(directory).resolve() / "data"
         restore(archive, data)
         restored = time.monotonic()
-        uri = (data / "smart_lock.db").as_uri()
-        config = {
-            "DEPLOYMENT_ENV": "production",
-            "AUTO_INIT_DB": False,
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{uri}?mode=ro&uri=true",
-            "UPLOAD_FOLDER": str(data / "captures"),
-        }
-        if keys is not None:
-            config["SECRET_KEY"], config["JWT_SECRET_KEY"] = keys
-        app = create_app(config)
-        with app.app_context():
-            try:
-                counts = validate_records()
-            finally:
-                db.session.remove()
-                db.engine.dispose()
+        with _storage(data, keys):
+            counts = validate_records()
     return {
         "records": counts,
         "restore_seconds": round(restored - start, 4),
@@ -188,13 +209,87 @@ def verify_archive(archive, *, keys=None):
     }
 
 
+def rotate_archive(archive, output, next_keys, *, mode, keys=None):
+    """Only publish a new archive after a second, read-only restore with the new keys."""
+    from app.restore_validation import validate_records
+    from app.storage_rotation import rotate_copy
+
+    output = Path(output)
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(prefix=".cutover-", dir=output.parent) as work:
+        data = Path(work).resolve() / "data"
+        restore(archive, data)
+        if any(path.name != "smart_lock.db" for path in data.iterdir()):
+            raise ValueError(
+                "Rotation requires an offline database with no sidecars or stray files"
+            )
+        with _storage(data, keys, writable=True):
+            before = validate_records()
+            rotate_copy(next_keys, mode=mode)
+        staged = data.parent / "rotated.zip"
+        backup(data, staged, captures=data / "captures")
+        verified = verify_archive(staged, keys=next_keys)
+        if verified["records"] != before:
+            raise ValueError("Cutover record counts changed")
+        _publish(staged, output)
+    return {"mode": mode, "quarantined": mode == "recovery", "records": before}
+
+
+def install_archive(archive, target, *, mode, keys=None):
+    """Install a rotated, verified single-file store into a new empty volume."""
+    from app.models import AccessLog, StorageBinding
+    from app.restore_validation import validate_records
+
+    directory = Path(target)
+    if directory.is_symlink() or not directory.is_dir() or any(directory.iterdir()):
+        raise ValueError("Installation requires a new empty volume")
+    action = {"recovery": "RECOVERY_QUARANTINED", "maintenance": "STORAGE_KEYS_ROTATED"}[mode]
+    directory = directory.resolve()
+    with tempfile.TemporaryDirectory(prefix=".install-", dir=directory) as work:
+        data = Path(work).resolve() / "data"
+        restore(archive, data)
+        if any(path.name != "smart_lock.db" for path in data.iterdir()):
+            raise ValueError("Only a single, offline database can be installed")
+        with _storage(data, keys):
+            records = validate_records()
+            held = StorageBinding.query.one().quarantined
+            event = AccessLog.query.order_by(AccessLog.id.desc()).first()
+            if held != (mode == "recovery") or not event or event.action != action:
+                raise ValueError("Expected a freshly rotated archive for the selected mode")
+        database = data / "smart_lock.db"
+        database.chmod(0o600)
+        if any(path != Path(work) for path in directory.iterdir()):
+            raise ValueError("Target volume changed during installation")
+        _publish(database, directory / database.name)
+    return {"mode": mode, "quarantined": held, "records": records}
+
+
+def _read_keys(directory):
+    paths = [directory / name for name in ("app_key", "jwt_key")]
+    if directory.is_symlink() or any(path.is_symlink() or not path.is_file() for path in paths):
+        raise ValueError("Expected two regular key files")
+    return tuple(path.read_text(encoding="utf8").strip() for path in paths)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["backup", "restore", "verify"])
+    parser.add_argument("operation", choices=["backup", "restore", "verify", "rotate", "install"])
     parser.add_argument("archive")
     parser.add_argument("--data", default="/data")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--next-secrets", type=Path)
+    parser.add_argument("--mode", choices=["maintenance", "recovery"])
     args = parser.parse_args()
-    if args.operation == "verify":
+    rotation = (args.output, args.next_secrets, args.mode)
+    if args.operation == "rotate" and not all(rotation):
+        parser.error("rotate requires --output, --next-secrets and --mode")
+    if args.operation == "install":
+        if args.output or args.next_secrets or not args.mode:
+            parser.error("install requires --mode and the current key files")
+    elif args.operation != "rotate" and any(rotation):
+        parser.error("cutover options require rotate")
+    if args.operation in ("verify", "rotate", "install"):
         # In the backend container app is installed beside this script.
         import sys
 
@@ -202,7 +297,14 @@ if __name__ == "__main__":
         if source.is_dir():
             sys.path.insert(0, str(source))
         try:
-            result = verify_archive(args.archive)
+            if args.operation == "verify":
+                result = verify_archive(args.archive)
+            elif args.operation == "install":
+                result = install_archive(args.archive, args.data, mode=args.mode)
+            else:
+                result = rotate_archive(
+                    args.archive, args.output, _read_keys(args.next_secrets), mode=args.mode
+                )
         except Exception as error:
             raise SystemExit(
                 f"Recovery rejected ({type(error).__name__}). Check archive, version and keys."

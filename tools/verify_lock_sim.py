@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def verify(endpoint, key_path, ca_path):
+    if not __debug__:
+        raise RuntimeError("The simulator checks require Python assertions")
     if urlsplit(endpoint).scheme != "https":
         raise ValueError("Verified HTTPS is required")
     secret = key_path.read_text().strip()

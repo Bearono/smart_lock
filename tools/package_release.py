@@ -116,6 +116,7 @@ def source_digest(hashes):
 
 CHECK_NAMES = (
     "repository",
+    "inventory",
     "python-lint",
     "python-format",
     "protocol-wheel",

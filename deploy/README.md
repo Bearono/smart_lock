@@ -201,13 +201,13 @@ docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python 
 docker compose -f deploy/compose/lock-sim.yaml run --rm --no-deps -v "$PWD/deploy/backups:/backups" lock-sim python -m tarfile -c /backups/lock-state.tar /data
 ```
 
-先创建 `deploy/backups`，在 Linux 上确保容器 UID 10001 可写。归档必须使用新文件名。恢复只允许写入新的空目录或空卷，先独立验证再切换：
+先创建 `deploy/backups`，在 Linux 上确保容器 UID 10001 可写。归档必须使用新文件名。以下 `restore` 仅用于在隔离目录中原样还原历史数据，保留备份时的全部授权。生产恢复请使用[换钥与空卷安装流程](../docs/operations.md#离线换钥与灾难恢复)，对旧备份选用 `recovery`。
 
 ```sh
 docker compose run --rm --no-deps -v "$PWD/deploy/backups:/backups" init python /app/backup.py restore /backups/release.zip --data /backups/restore-check
 ```
 
-恢复时保持 Pi 停止，先验证备份摘要，将后台和模拟器数据恢复到各自的新空卷。模拟器归档中的 `data/` 对应新卷根目录。恢复工作站密钥和证书，再恢复 Pi 上的模板、设备状态、身份文件及访问权限。确认 Pi 与模拟器使用同一签名密钥，两端 TLS 证书仍有效。
+恢复时保持 Pi 停止，先验证备份摘要，完成后台隔离安装与复核，将模拟器数据恢复到独立的新空卷。模拟器归档中的 `data/` 对应新卷根目录。核对工作站的当前密钥和证书，再按复核结果恢复 Pi 的必要文件和访问权限。灾难恢复后必须重新登记设备和人脸，禁止沿用未获重新批准的模板。确认 Pi 与模拟器使用同一签名密钥，两端 TLS 证书仍有效。
 
 启动工作站服务；升级时使用 `python manage.py stack up --build`。待后台就绪后，查询模拟锁，核对最后一条记录和当前锁态；停机时若仍有复锁期限，恢复后会按期限复锁。重建 SSH 转发，最后启动版本匹配的 Pi 服务并验证就绪。先核对最近撤权账号无法通行，再用已授权的测试住户完成一次通行，核对后台、设备回执和模拟锁的同一命令。已有命令不能因恢复而再次开锁。角色工作区迁移会终止旧登录和待完成的网页开锁授权，停用此前由住户签发的访客凭证。
 

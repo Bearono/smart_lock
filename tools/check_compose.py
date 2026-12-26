@@ -86,6 +86,14 @@ def main():
             paths = (SERVER, SERVER_TLS) if tls else (SERVER,)
             server = render(*paths, notifications=notifications)
             check(server, "smart-lock", "data")
+            for service, config in server["services"].items():
+                if service == "init":
+                    require(config.get("restart") == "no", "Migration must never loop")
+                else:
+                    require(
+                        config.get("restart") == "on-failure:5", f"Unbounded restarts for {service}"
+                    )
+                    require(config.get("healthcheck"), f"Missing health check for {service}")
             web_mounts = {item["target"] for item in server["services"]["web"].get("volumes", [])}
             require(
                 ("/etc/nginx/smartlock-listeners/tls.conf" in web_mounts) == tls,

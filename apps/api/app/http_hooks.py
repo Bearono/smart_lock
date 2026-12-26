@@ -1,6 +1,8 @@
 """HTTP validation, error contracts and readiness registration."""
 
 from app.extensions import db
+from app.database import require_binding
+from sqlalchemy.exc import SQLAlchemyError, OperationalError, TimeoutError as PoolTimeout
 from app.credential_storage import CredentialStorageError
 from app.security_store import SecurePayloadError
 from werkzeug.exceptions import HTTPException
@@ -10,6 +12,28 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 def register_http_hooks(app):
     if app.config.get("TRUST_PROXY"):
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
+
+    @app.errorhandler(OperationalError)
+    @app.errorhandler(PoolTimeout)
+    def database_unavailable(error):
+        import sqlite3
+
+        db.session.rollback()
+        code = getattr(getattr(error, "orig", None), "sqlite_errorcode", 0) or 0
+        busy = isinstance(error, PoolTimeout) or (code & 255) in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        )
+        # Never retry mutations here. An interrupted commit can have an unknown outcome.
+        app.logger.warning("Database unavailable (%s, code %s)", type(error).__name__, code)
+        return (
+            {
+                "msg": "Database temporarily unavailable",
+                "code": "DATABASE_BUSY" if busy else "DATABASE_UNAVAILABLE",
+            },
+            503,
+            {"Retry-After": "1"} if busy else {},
+        )
 
     @app.errorhandler(CredentialStorageError)
     def credential_storage_unavailable(_error):
@@ -23,6 +47,8 @@ def register_http_hooks(app):
     def validate_json_object():
         from flask import request, jsonify
 
+        if request.path.startswith("/api/"):
+            require_binding()
         if any(
             type(value) is int and value > 2**63 - 1 for value in (request.view_args or {}).values()
         ):
@@ -78,14 +104,13 @@ def register_http_hooks(app):
 
     @app.route("/health/ready")
     def ready():
-        from sqlalchemy.exc import SQLAlchemyError
-
         try:
             from app.schema import verify_schema
 
+            require_binding()
             verify_schema()
             return {"status": "ok"}
-        except SQLAlchemyError:
+        except (SQLAlchemyError, CredentialStorageError):
             db.session.rollback()
             return {"status": "unavailable"}, 503
 

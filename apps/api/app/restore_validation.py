@@ -2,6 +2,7 @@
 
 from sqlalchemy.orm import undefer
 
+from app.database import require_binding
 from app.extensions import db
 from app.media_storage import read_asset
 from app.models import (
@@ -16,8 +17,10 @@ from app.schema import verify_schema
 from app.security_store import _cipher
 
 
-def validate_records():
+def validate_records(*, initial_binding=False):
     verify_schema()
+    if not initial_binding:
+        require_binding(allow_quarantine=True)
     counts = {
         "users": User.query.count(),
         "alarms": AlarmLog.query.count(),

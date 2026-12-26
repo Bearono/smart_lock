@@ -1,6 +1,7 @@
 """Explicit operator actions; never create or promote users during web startup."""
 
 from datetime import datetime
+from functools import wraps
 import json
 import click
 from flask.cli import with_appcontext
@@ -9,11 +10,55 @@ from app.passwords import hash_password
 from app.models import User
 
 
+def bound_storage(command=None, *, offline=False):
+    if command is None:
+        return lambda handler: bound_storage(handler, offline=offline)
+
+    @with_appcontext
+    @wraps(command)
+    def checked(*args, **kwargs):
+        from app.database import require_binding
+
+        require_binding(allow_quarantine=offline)
+        return command(*args, **kwargs)
+
+    return checked
+
+
 def register_commands(app):
+    @app.cli.command("release-recovery")
+    @click.option(
+        "--reviewed",
+        is_flag=True,
+        required=True,
+        help="Confirm restored identities and grants were reviewed offline.",
+    )
+    @bound_storage(offline=True)
+    def release_recovery(reviewed):
+        """Open a reviewed recovery copy. Disabled devices remain disabled."""
+        from app.models import AccessLog, StorageBinding
+        from app.passwords import RECOVERY_LOCK
+
+        admin = (
+            User.query.filter_by(role="admin", status="approved")
+            .filter(User.password_hash != RECOVERY_LOCK)
+            .first()
+        )
+        if not admin:
+            raise click.ClickException("Create or recover an approved administrator first")
+        changed = StorageBinding.query.filter_by(id=1, quarantined=True).update(
+            {"quarantined": False}
+        )
+        if not changed:
+            raise click.ClickException("No recovery hold to release")
+        db.session.add(AccessLog(username="operator", action="RECOVERY_RELEASED"))
+        db.session.commit()
+        click.echo("Recovery hold released. Device enablement is independent.")
+
     @app.cli.command("diagnose-camera")
     @click.argument("operation", type=click.Choice(("check", "capture")))
     @click.argument("device_id")
-    @with_appcontext
+    @bound_storage
     def diagnose_camera(operation, device_id):
         """Check sampling mode or capture one fresh diagnostic image."""
         from app.camera_capture import diagnostic_command
@@ -28,7 +73,7 @@ def register_commands(app):
     @click.option("--username", required=True)
     @click.password_option()
     @click.option("--reset-totp", is_flag=True, help="Require a fresh authenticator enrollment.")
-    @with_appcontext
+    @bound_storage(offline=True)
     def recover_account(username, password, reset_totp):
         from app.accounts import change_password
         from werkzeug.exceptions import BadRequest
@@ -46,7 +91,7 @@ def register_commands(app):
         )
 
     @app.cli.command("ops-metrics")
-    @with_appcontext
+    @bound_storage(offline=True)
     def ops_metrics():
         """Export an aggregate Prometheus snapshot to stdout."""
         from app.operating_metrics import prometheus_text
@@ -58,7 +103,7 @@ def register_commands(app):
     @click.option(
         "--fail-on-overdue", is_flag=True, help="Exit nonzero for overdue media or old records."
     )
-    @with_appcontext
+    @bound_storage(offline=True)
     def audit_retention(older_than_days, fail_on_overdue):
         """Count records and files requiring review without deleting anything."""
         from app.maintenance import retention_report
@@ -74,7 +119,7 @@ def register_commands(app):
     @click.option(
         "--apply", is_flag=True, help="Delete matching media; omitted means preview only."
     )
-    @with_appcontext
+    @bound_storage
     def prune_media_command(older_than_days, limit, apply):
         from app.maintenance import prune_media
 
@@ -84,15 +129,30 @@ def register_commands(app):
     @app.cli.command("deliver-alarms")
     @click.option("--limit", type=click.IntRange(1, 100), default=20)
     @click.option("--watch", is_flag=True, help="Poll the durable queue every five seconds.")
-    @with_appcontext
-    def deliver_alarms(limit, watch):
-        from app.notifications import deliver_pending
+    @click.option(
+        "--heartbeat",
+        type=click.Path(dir_okay=False),
+        help="Touch a private health file after each queue sweep.",
+    )
+    @bound_storage
+    def deliver_alarms(limit, watch, heartbeat):
+        from app.database import require_binding
+        from app.notifications import deliver_pending, validate_transport
+        from pathlib import Path
         import time
 
+        try:
+            validate_transport()
+        except ValueError:
+            raise click.ClickException("Check SMTP settings before starting the worker") from None
+        progress = Path(heartbeat).touch if heartbeat else None
         while True:
-            count = deliver_pending(limit)
+            require_binding()
+            count = deliver_pending(limit, progress=progress)
             if count:
                 click.echo(f"Processed {count} alarm deliveries")
+            if progress:
+                progress()
             if not watch:
                 return
             time.sleep(5)
@@ -110,7 +170,7 @@ def register_commands(app):
     @app.cli.command("create-admin")
     @click.option("--username", prompt=True)
     @click.password_option()
-    @with_appcontext
+    @bound_storage(offline=True)
     def create_admin(username, password):
         """Create a new administrator; existing accounts are never promoted."""
         from app.validation import validate_password, validate_username
@@ -140,7 +200,7 @@ def register_commands(app):
     @click.option("--device-id", required=True)
     @click.option("--service-url", required=True)
     @click.password_option()
-    @with_appcontext
+    @bound_storage
     def provision_device(device_id, service_url, password):
         """Create or rotate a device secret; all its old sessions are invalidated."""
         from app.models import AccessLog, Device, DeviceProvisioning
@@ -178,7 +238,7 @@ def register_commands(app):
 
     @app.cli.command("disable-device")
     @click.option("--device-id", required=True)
-    @with_appcontext
+    @bound_storage(offline=True)
     def disable_device(device_id):
         """Retire a device without deleting its audit history or user grants."""
         from app.models import AccessLog, DeviceProvisioning
@@ -204,7 +264,7 @@ def register_commands(app):
     @click.option("--username", required=True)
     @click.option("--device-id", required=True)
     @click.option("--revoke", is_flag=True)
-    @with_appcontext
+    @bound_storage
     def grant_device(username, device_id, revoke):
         """Grant/revoke device access; preserves existing security lockouts."""
         from app.access_management import set_device_grant

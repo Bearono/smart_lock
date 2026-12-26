@@ -143,6 +143,7 @@ def run_load(app, headers, doors, seconds, limit_ms):
     return {
         "workers": len(doors),
         "session_renewals": sum(renewals for _, _, renewals in results),
+        "min_renewals_per_worker": min(renewals for _, _, renewals in results),
         "target_seconds": seconds,
         "elapsed_seconds": round(elapsed, 3),
         "requests": total,

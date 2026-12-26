@@ -14,16 +14,17 @@ from app.credential_storage import CredentialStorageError
 MAGIC = b"SLMEDIA1\0"
 
 
-def _key():
-    root = current_app.config["SECRET_KEY"]
+def _key(root=None):
+    if root is None:
+        root = current_app.config["SECRET_KEY"]
     root = root.encode() if isinstance(root, str) else root
     return hashlib.sha256(b"smart-lock-private-media-v1\0" + root).digest()
 
 
-def protect(content, filename, device_id):
+def protect(content, filename, device_id, *, root=None):
     nonce = os.urandom(12)
     aad = f"SLMEDIA1\0{filename}\0{device_id}".encode()
-    return MAGIC + nonce + AESGCM(_key()).encrypt(nonce, content, aad)
+    return MAGIC + nonce + AESGCM(_key(root)).encrypt(nonce, content, aad)
 
 
 def unprotect(content, filename, device_id):

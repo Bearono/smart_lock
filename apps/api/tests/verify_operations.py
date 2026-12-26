@@ -54,7 +54,7 @@ from app.models import (
 )
 from app.schema import upgrade_schema
 from app.security_store import _cipher
-from backup import backup, restore, verify_archive
+from backup import backup, restore, rotate_archive, verify_archive
 from operations_load import require, run_load
 from package_release import source_digest, source_hashes
 
@@ -205,6 +205,24 @@ def recover(root, keys, headers, revoked, transitions, workers):
         pass
     else:
         raise RuntimeError("Wrong storage key accepted")
+    next_keys = (secrets.token_hex(32), secrets.token_hex(32))
+    quarantined = root / "quarantined.zip"
+    result = rotate_archive(archive, quarantined, next_keys, mode="recovery", keys=keys)
+    require(result["quarantined"] and result["records"] == inspection["records"], "Recovery drift")
+    held = root / "held"
+    restore(quarantined, held)
+    with deployment(held, next_keys) as app:
+        client = app.test_client()
+        require(client.get("/health/live").status_code == 200, "Liveness failed")
+        require(client.get("/health/ready").status_code == 503, "Recovery hold absent")
+        require(
+            client.get("/api/account/session", headers=headers).status_code == 503, "Hold bypass"
+        )
+        with app.app_context():
+            require(
+                not DeviceProvisioning.query.filter_by(enabled=True).count(),
+                "Restored device enabled",
+            )
     restored = root / "restored"
     restore(archive, restored)
 
@@ -239,6 +257,9 @@ def recover(root, keys, headers, revoked, transitions, workers):
             "counts",
             "checksum_rejection",
             "wrong_key_rejection",
+            "key_rotation",
+            "quarantine",
+            "disabled_devices",
             "database_match",
             "readiness",
             "revoked_session",

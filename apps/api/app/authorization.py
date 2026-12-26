@@ -38,9 +38,9 @@ def revoke_access(user_id: int, device_id: str | None = None) -> None:
             if model is UnlockToken:
                 query = query.filter(UnlockToken.request_id.not_like("guest!_%", escape="!"))
         if model is AuthSession:
-            query.filter(model.status.in_(["pending", "processing", "face_verified"])).update(
-                {"status": "failed"}, synchronize_session="fetch"
-            )
+            query.filter(
+                model.status.in_(["pending", "processing", "face_verified", "totp_required"])
+            ).update({"status": "failed"}, synchronize_session="fetch")
         elif model is UnlockToken:
             query.update({"is_used": True}, synchronize_session="fetch")
         else:

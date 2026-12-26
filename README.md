@@ -69,6 +69,8 @@ python manage.py verify-browser
 
 安装 Docker 后可运行 `python manage.py verify-docker --verification releases/verification`。该命令使用新建的测试证书和数据卷，核对四个镜像、HTTPS 会话、报警处理和 ARM64 模拟锁。首次构建会编译 dlib。详见[隔离验收与现场核验](docs/design/industrial-readiness.md)。
 
+准备好 Docker 和 Android 工具链后，可用 [`verify-release` 完成整套软件验收](docs/operations.md#完整软件候选包)。在临时源码副本中检查依赖、浏览器、调试 APK、两种容器部署和长时压测，全部通过后输出可离线复核的候选包。
+
 CI 还检查 Compose 配置、浏览器交互、Android 构建、容器部署和两种架构的设备镜像。模拟门锁结果标记为 `SIMULATED`。实机验证范围见[验收说明](docs/acceptance.md)。
 
 [贡献约定](.github/CONTRIBUTING.md) · [安全问题反馈](.github/SECURITY.md) · [版本发布](https://github.com/Bearono/smart_lock/releases)

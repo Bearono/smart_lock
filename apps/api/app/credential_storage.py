@@ -14,16 +14,17 @@ class CredentialStorageError(RuntimeError):
     pass
 
 
-def cipher():
+def cipher(*, root=None):
     # Independent purpose from device-session storage and JWT signing.
-    root = current_app.config["SECRET_KEY"]
+    if root is None:
+        root = current_app.config["SECRET_KEY"]
     root = root.encode() if isinstance(root, str) else root
     key = hashlib.sha256(b"smart-lock-mfa-storage-v1\0" + root).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 
 
-def encrypt(value):
-    return PREFIX + cipher().encrypt(value.encode("utf-8")).decode("ascii")
+def encrypt(value, *, root=None):
+    return PREFIX + cipher(root=root).encrypt(value.encode("utf-8")).decode("ascii")
 
 
 def decrypt(value, *, allow_legacy=False):
@@ -54,7 +55,9 @@ def migrate_credentials():
     from sqlalchemy import text
     from app.extensions import db
 
-    rows = db.session.execute(text("SELECT id, credential_data FROM mfa_credentials")).all()
+    rows = db.session.execute(text("SELECT id, credential_data FROM mfa_credentials")).yield_per(
+        100
+    )
     for identity, value in rows:
         if value.startswith(PREFIX):
             decrypt(value)  # Wrong keys or corrupt ciphertext must stop the upgrade.

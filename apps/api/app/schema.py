@@ -7,7 +7,11 @@ from app.extensions import db
 
 def upgrade_schema():
     """Apply additive compatibility migrations; run offline before serving traffic."""
+    from app.database import check_existing_binding
+
     inspector = inspect(db.engine)
+    if inspector.has_table("storage_binding"):
+        check_existing_binding()
     existing_tables = set(inspector.get_table_names())
 
     column_specs = {
@@ -113,6 +117,9 @@ def upgrade_schema():
         migrate_media()
     migrate_portal_authority()
     migrate_rejected_grants()
+    from app.database import bind_storage
+
+    bind_storage()
     db.session.commit()
     if "media_assets" in existing_tables:
         from app.media_storage import clean_legacy_files

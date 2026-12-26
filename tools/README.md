@@ -7,6 +7,7 @@
 | 仓库检查 | `python manage.py check` | 目录、应用依赖边界、文档链接和产物隔离 |
 | Compose 检查 | `python manage.py check-compose` | 解析 9 种配置组合，核对项目名、卷、构建路径和挂载 |
 | Docker 验收 | `python manage.py verify-docker` | 独立构建四个镜像，用随机回环端口和临时数据验证 HTTPS、设备与模拟锁，见[工程对标](../docs/design/industrial-readiness.md) |
+| 整体验收 | `python manage.py verify-release --help` | [构建与离线复核](../docs/operations.md#完整软件候选包)，涵盖依赖清单、浏览器、Android、容器与压测 |
 | 软件验收 | `python manage.py verify` | 静态检查、协议包、后端测试、运维演练和 Web 构建 |
 | 单机运维 | `python manage.py verify-operations` | 临时库混合负载、媒体留存和备份恢复，见[验收细节](../docs/operations.md) |
 | 生成源码包 | `python manage.py package releases/smartlock.zip` | 校验验收记录与当前源码，打包后逐项复核文件 |

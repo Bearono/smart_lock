@@ -34,6 +34,15 @@ class FaceEnrollment(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
 
 
+class StorageBinding(db.Model):
+    """Production key check, including on installations with no enrolled users."""
+
+    __tablename__ = "storage_binding"
+    id = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    proof = db.Column(db.Text, nullable=False)
+    quarantined = db.Column(db.Boolean, nullable=False, default=False)
+
+
 class PortalMigration(db.Model):
     __tablename__ = "portal_migrations"
     version = db.Column(db.String(40), primary_key=True)

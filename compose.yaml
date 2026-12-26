@@ -36,10 +36,16 @@ services:
       <<: *backend_environment
       SENDER_PASSWORD: ${SENDER_PASSWORD:-}
     profiles: [notifications]
-    command: [flask, --app, run, deliver-alarms, --watch]
+    healthcheck:
+      test: [CMD, python, -c, "import os, time, sys; sys.exit(0 if 0 <= time.time() - os.stat('/tmp/smartlock-mail.heartbeat').st_mtime < 90 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    command: [flask, --app, run, deliver-alarms, --watch, --heartbeat, /tmp/smartlock-mail.heartbeat]
     depends_on:
       init: {condition: service_completed_successfully}
-    restart: 'no'
+    restart: "on-failure:5"
     mem_limit: 128m
   init:
     <<: *backend
@@ -49,7 +55,7 @@ services:
     <<: *backend
     depends_on:
       init: {condition: service_completed_successfully}
-    restart: 'no'
+    restart: "on-failure:5"
     mem_limit: 512m
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3)"]
@@ -65,7 +71,7 @@ services:
     ports: ['127.0.0.1:${SMART_LOCK_WEB_PORT:-8080}:8080']
     depends_on:
       backend: {condition: service_healthy}
-    restart: 'no'
+    restart: "on-failure:5"
     read_only: true
     tmpfs: [/var/cache/nginx, /var/run, /tmp]
     security_opt: [no-new-privileges:true]
@@ -80,6 +86,7 @@ services:
       options: {max-size: 10m, max-file: '3'}
 volumes:
   data:
+    name: ${SMART_LOCK_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}
 secrets:
   app_key: {file: ./deploy/secrets/app_key}
   jwt_key: {file: ./deploy/secrets/jwt_key}

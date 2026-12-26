@@ -73,7 +73,7 @@ Type=simple
 WorkingDirectory={root}/apps/device
 EnvironmentFile={root}/deploy/.env
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-ExecStart={root}/.venv-pi/bin/gunicorn --config {root}/apps/device/gunicorn.conf.py --bind 127.0.0.1:5443 --certfile {cert} --keyfile {key} --workers 1 --threads 2 --timeout 60 --access-logfile - --error-logfile - app:app
+ExecStart={root}/.venv-pi/bin/gunicorn --no-control-socket --config {root}/apps/device/gunicorn.conf.py --bind 127.0.0.1:5443 --certfile {cert} --keyfile {key} --workers 1 --threads 2 --timeout 60 --access-logfile - --error-logfile - app:app
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

@@ -26,6 +26,11 @@ def configure(app):
         if not key:
             app.config[name] = os.urandom(32).hex()
     if production:
+        # SQL parameters may include personal data or active credentials.
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+            **(app.config.get("SQLALCHEMY_ENGINE_OPTIONS") or {}),
+            "hide_parameters": True,
+        }
         if app.config["SECRET_KEY"] == app.config["JWT_SECRET_KEY"]:
             raise ValueError("SECRET_KEY and JWT_SECRET_KEY must be different")
         for name in (

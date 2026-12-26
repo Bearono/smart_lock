@@ -5,6 +5,7 @@ from threading import BoundedSemaphore
 from app.extensions import bcrypt, db
 from app.models import User
 
+RECOVERY_LOCK = "!recovery-required!"
 METHOD = "scrypt:131072:8:1"
 # Each scrypt operation needs roughly 128 MiB. Bound it per worker so the two
 # production workers fit the 512 MiB container even with concurrent HTTP requests.
@@ -20,6 +21,8 @@ def verify_password(user, password):
     if not user or not isinstance(password, str) or not password or len(password.encode()) > 72:
         return False
     old = user.password_hash
+    if old == RECOVERY_LOCK:
+        return False
     try:
         if old.startswith(("$2a$", "$2b$", "$2y$")):
             valid = bcrypt.check_password_hash(old, password)

@@ -21,9 +21,9 @@ class SecurePayloadError(ValueError):
         self.status = status
 
 
-def _cipher():
+def _cipher(*, root=None):
     # A stable SECRET_KEY is required across workers/restarts. Rotating it invalidates sessions.
-    key = current_app.config["SECRET_KEY"]
+    key = current_app.config["SECRET_KEY"] if root is None else root
     if isinstance(key, str):
         key = key.encode("utf-8")
     material = hashlib.sha256(b"smart-lock-device-session-storage\0" + key).digest()

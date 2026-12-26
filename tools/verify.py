@@ -27,6 +27,7 @@ def commands(output):
     python_sources = ["apps", "packages", "deploy", "tools", "manage.py"]
     checks = [
         ("repository", [sys.executable, "tools/check_repository.py"], ROOT),
+        ("inventory", [sys.executable, "-B", "tools/inventory.py"], ROOT),
         (
             "python-lint",
             [sys.executable, "-m", "ruff", "check", *python_sources],
@@ -168,7 +169,18 @@ def run_checks(output):
                 ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
             )
             if git.returncode == 0:
-                report["git_sha"] = git.stdout.strip()
+                tree = subprocess.run(
+                    ["git", "rev-parse", "--show-toplevel"],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                )
+                if tree.returncode == 0 and Path(tree.stdout.strip()).resolve() == ROOT:
+                    changes = subprocess.run(
+                        ["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True
+                    )
+                    dirty = changes.returncode or changes.stdout
+                    report["git_sha"] = git.stdout.strip() + ("-dirty" if dirty else "")
         publish(output, report)
         for name, command, directory in commands(output):
             start = time.monotonic()

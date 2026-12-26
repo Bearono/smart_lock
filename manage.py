@@ -12,6 +12,7 @@ SCRIPTS = {
     "check": "tools/check_repository.py",
     "check-compose": "tools/check_compose.py",
     "verify": "tools/verify.py",
+    "verify-release": "tools/verify_release.py",
     "verify-operations": "apps/api/tests/verify_operations.py",
     "verify-browser": "apps/api/tests/verify_browser.py",
     "verify-docker": "tools/verify_docker.py",
