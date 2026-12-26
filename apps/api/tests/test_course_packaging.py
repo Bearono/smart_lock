@@ -23,6 +23,36 @@ SPEC.loader.exec_module(PACKAGE)
 
 
 class CoursePackagingTests(unittest.TestCase):
+    def test_docker_review_uses_only_matching_sources_and_always_cleans_its_project(self):
+        with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+            import verify_docker
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            stage = root / "stage"
+            stage.mkdir()
+            (root / ".env").write_text("operator-only", encoding="utf-8")
+            (root / "compose.yaml").write_bytes(b"services: {}")
+            with patch.object(verify_docker, "ROOT", root):
+                files = {"compose.yaml": hashlib.sha256(b"services: {}").hexdigest()}
+                verify_docker.snapshot(stage, files)
+                self.assertEqual(list(stage.iterdir()), [stage / "compose.yaml"])
+                (root / "compose.yaml").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    verify_docker.snapshot(stage, files)
+
+            def run(*args, capture=False):
+                commands.append(args)
+                if capture:
+                    return "0.0.0.0:19443"
+
+            commands = []
+            with self.assertRaisesRegex(ValueError, "loopback"):
+                verify_docker.check_simulator(run, "fixture-project", "fixture:test", root, stage)
+            self.assertEqual(commands[-1][:4], ("docker", "compose", "-p", "fixture-project"))
+            self.assertEqual(commands[-1][-2:], ("down", "--volumes"))
+            self.assertFalse(any("tools/verify_lock_sim.py" in cmd for cmd in commands))
+
     def test_android_build_validates_endpoint_before_packaging(self):
         spec = importlib.util.spec_from_file_location(
             "android_build", ROOT / "apps/android/build_sdk.py"
@@ -238,6 +268,7 @@ class CoursePackagingTests(unittest.TestCase):
             "apps/android/app/src/main/java/org/smartlock/course/OriginPolicy.java",
             "apps/android/app/src/main/res/xml/network_security_config.xml",
             "apps/web/public/favicon.ico",
+            "apps/web/public/favicon.svg",
             "apps/web/.prettierignore",
             "apps/device/requirements.txt",
             "docs/reference/api.md",

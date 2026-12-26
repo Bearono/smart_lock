@@ -67,7 +67,7 @@
 
 单条命令的 `status` 记录命令生命周期。被撤销或被新命令替代时，状态保留为 `revoked` 或 `superseded`。当时发生的动作另记为 `receipt_status`、`reported_status` 和 `executed_at`，后台接收时刻为 `acknowledged_at`。无法证实时记录 `unconfirmed`。模拟执行使用 `execution_mode=SIMULATED`。
 
-查询门的当前状态时，`status` 是目标，`reported_status` 是最近一次设备反馈。`is_online` 由最近两分钟的上报计算。离线后应同时展示最后上报时间。无反馈时显示未知，未上报的电量使用 `null`。
+两个状态接口使用相同的服务器时间规则。`status` 是目标，`reported_status` 是有效心跳的锁舌反馈。`connection` 取 `ONLINE`、`OFFLINE`、`NEVER_SEEN`、`DISABLED` 或 `CLOCK_SKEW`（上报接收时间晚于当前服务器时间）。仅已启用、当前身份有心跳且接收时间距今 0 至 120 秒时 `is_online=true`。其他情况保留 `last_update`，锁舌、相机、执行器和执行模式均为 `UNKNOWN`，电量为 `null`。未上报的电量也为 `null`。只有管理员的设备状态查询包含 `ip_address`，离线时该值为空。
 
 ## 预览、快照与告警
 
@@ -82,11 +82,14 @@
 | `POST /api/snapshot/clear` | 在 `snapshot` 或 `snapshot_url` 中提交接口返回的私有快照路径。 |
 | `GET /api/face/logs` | 查询识别记录。可按 `device_id`、`passed` 筛选，支持 `page` 和 `per_page`。 |
 | `POST /api/trigger_alarm` | 管理员创建待处理告警并按配置安排邮件通知。可提交 `type`（1 至 50 个字符）和 `message`（最多 200 个字符）。 |
-| `GET /api/alarms` | 按 `status` 筛选，`page` 从 1 开始，`limit` 默认 10、上限 100。响应体为数组，响应头 `X-Total-Count` 给出符合条件的总条数。 |
-| `PATCH /api/alarms/{id}` | 提交 `status`，可选 `pending`、`resolved` 或 `ignored`。可附带原状态 `expected_status`，冲突时返回 409 和 `ALARM_CHANGED`。重新设为待处理时清空处理人和处理时间。 |
+| `GET /api/alarms` | 按 `status`、`device_id` 和 `email_status` 组合筛选，非法条件返回 400。每条告警包含从 0 开始的 `revision`。`page` 从 1 开始，`limit` 默认 10、上限 100。响应体为数组，响应头 `X-Total-Count` 给出符合条件的总条数。 |
+| `PATCH /api/alarms/{id}` | 提交 `status`，可选 `pending`、`resolved` 或 `ignored`。客户端应一并传回 `expected_status` 和 `expected_revision`，冲突返回 409 和 `ALARM_CHANGED`。旧客户端可省略，但仅核对状态无法识别重开。可附 `note`（最多 200 个可打印字符）。状态不变时不追加记录。 |
+| `GET /api/alarms/{id}/history` | 仅管理员可读。按版本倒序返回 `items`（每次最多 10 条），含变更前后状态、版本、操作人、时间和备注。下一次传 `before=next_before`，游标为 `null` 时结束。 |
+
+重新设为待处理时清空当前处理人和处理时间，原处理记录保留在历史中。迁移前的告警保留原状态和最后处理人，历史从升级后第一次实际变更开始。邮件投递状态单独记录。
 | `GET /api/admin/security/evidence` | 读取运行配置、计数和离线验收摘要。`verification_status` 为 `passed` 时，报告通过且源码指纹与当前镜像一致。 |
 
-告警的处理状态和邮件投递状态为两个独立字段。`email_status` 为 `disabled` 表示入队时未配置邮件，`sent` 表示 SMTP 服务器接受了邮件。收件箱送达需要单独确认。
+告警的处理状态和邮件投递状态为两个独立字段。可按 `pending`、`sending`、`failed`、`sent`、`disabled` 或 `untracked`（无投递记录）筛选邮件，筛选先于分页。`email_status` 为 `disabled` 表示入队时未配置邮件，`sent` 表示 SMTP 服务器接受了邮件。收件箱送达需要单独确认。
 
 ## 访客通行
 

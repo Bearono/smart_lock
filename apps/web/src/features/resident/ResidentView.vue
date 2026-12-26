@@ -21,7 +21,7 @@ onMounted(refresh)
 </script>
 <template>
   <PageHeading title="我的通行">
-    <button class="icon-button" aria-label="刷新通行资格" @click="refresh">
+    <button v-glass class="icon-button" aria-label="刷新通行资格" @click="refresh">
       <AppIcon name="refresh" />
     </button>
   </PageHeading>

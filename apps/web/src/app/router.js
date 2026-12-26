@@ -112,6 +112,6 @@ router.beforeEach(async (to, from) => {
   if (to.meta.role !== account.role) return home
 })
 router.afterEach((to) => {
-  document.title = `${to.meta.title || '门禁'} · SmartLock`
+  document.title = `${to.meta.title || '门禁'} · 门序`
 })
 export default router

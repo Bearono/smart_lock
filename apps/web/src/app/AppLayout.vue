@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { auth } from '../shared/api/index'
 import { account, clearAccount, workspacePath } from '../shared/lib/account'
 import { useFloatingSelection } from '../shared/material/selection'
+import BrandMark from '../shared/ui/BrandMark.vue'
+import AppearanceToggle from '../shared/ui/AppearanceToggle.vue'
 import AppIcon from '../shared/ui/AppIcon.vue'
 import InlineNotice from '../shared/ui/InlineNotice.vue'
 
@@ -29,6 +31,29 @@ const navigation = computed<NavigationItem[]>(() =>
         ['个人资料', '个人资料', '/resident/profile', 'users']
       ]
 )
+const utilities: [label: string, path: string, icon: string][] = [
+  ['门口实况', '/admin/demo', 'camera'],
+  ['异常提醒', '/admin/alerts', 'alarms'],
+  ['安全证据', '/admin/evidence', 'shield']
+]
+const mobile = matchMedia('(max-width: 767px)')
+const narrow = ref(mobile.matches)
+const scrolled = ref(false)
+function layoutChanged() {
+  narrow.value = mobile.matches
+}
+function updateHeader() {
+  scrolled.value = window.scrollY > 52
+}
+onMounted(() => {
+  updateHeader()
+  mobile.addEventListener('change', layoutChanged)
+  window.addEventListener('scroll', updateHeader, { passive: true })
+})
+onBeforeUnmount(() => {
+  mobile.removeEventListener('change', layoutChanged)
+  window.removeEventListener('scroll', updateHeader)
+})
 const signingOut = ref(false),
   error = ref('')
 async function logout() {
@@ -48,16 +73,25 @@ async function logout() {
 </script>
 <template>
   <a class="sr-only" href="#main-content">跳到主要内容</a>
-  <div class="app-layout" :class="admin ? 'admin-layout' : 'resident-layout'">
-    <aside class="home-sidebar">
+  <div
+    class="app-layout"
+    :data-scrolled="scrolled || undefined"
+    :class="admin ? 'admin-layout' : 'resident-layout'"
+  >
+    <aside v-glass="narrow ? false : 'sidebar'" class="home-sidebar">
       <RouterLink :to="home" class="brand">
-        <span class="brand-symbol"><AppIcon name="home" :size="24" /></span>
+        <BrandMark />
         <span>
-          <strong class="brand-name">安居</strong>
+          <strong class="brand-name">门序</strong>
           <span class="brand-caption">{{ admin ? '管理后台' : '住户服务' }}</span>
         </span>
       </RouterLink>
-      <nav ref="activeNav" v-glass class="home-navigation" aria-label="主要导航">
+      <nav
+        ref="activeNav"
+        v-glass="narrow ? 'regular' : false"
+        class="home-navigation"
+        aria-label="主要导航"
+      >
         <RouterLink
           v-for="[label, compact, path, icon] in navigation"
           :key="path"
@@ -65,23 +99,32 @@ async function logout() {
           class="nav-link"
           active-class=""
           exact-active-class="router-link-active"
+          :draggable="!narrow"
           :aria-label="label"
           :aria-current="route.path === path ? 'page' : undefined"
         >
           <AppIcon :name="icon" />
           <span class="nav-wide">{{ label }}</span>
           <span class="nav-compact" aria-hidden="true">{{ compact }}</span>
-          <span class="nav-indicator" />
+        </RouterLink>
+      </nav>
+      <nav v-if="admin && !narrow" class="management-navigation" aria-label="安全管理">
+        <span class="navigation-label">安全管理</span>
+        <RouterLink v-for="[label, path, icon] in utilities" :key="path" :to="path">
+          <AppIcon :name="icon" />
+          {{ label }}
         </RouterLink>
       </nav>
     </aside>
     <div class="workspace">
-      <header class="home-header">
-        <div class="workspace-heading">
-          <AppIcon :name="admin ? 'shield' : 'home'" :size="17" />
-          <strong>{{ admin ? '管理后台' : '住户服务' }}</strong>
-        </div>
-        <div v-glass class="topbar-actions">
+      <header v-glass="scrolled ? 'regular' : false" class="home-header">
+        <div v-if="scrolled" class="workspace-title">{{ route.meta.title }}</div>
+        <RouterLink v-else-if="narrow" :to="home" class="brand">
+          <BrandMark />
+          <strong>门序</strong>
+        </RouterLink>
+        <div v-glass="scrolled ? false : 'regular'" class="topbar-actions">
+          <AppearanceToggle />
           <RouterLink class="account-link" :to="home + '/profile'" aria-label="账户资料">
             <span class="avatar">{{ account.username.slice(0, 1).toUpperCase() }}</span>
             <span class="account-name">{{ account.username }}</span>

@@ -24,17 +24,8 @@ lock_bp = Blueprint("lock", __name__)
 def get_status():
     device_id = request.args.get("device_id", "door_01")
     require_device(device_id)
-    device = Device.query.filter_by(device_id=device_id).first_or_404()
-    return jsonify(
-        {
-            "device_id": device.device_id,
-            "status": device.status,
-            "reported_status": device.reported_status,
-            "execution_mode": device.execution_mode,
-            "battery": device.battery,
-            "last_update": serialize_time(device.last_update) if device.last_update else None,
-        }
-    ), 200
+    device, enabled = Device.status_query().filter(Device.device_id == device_id).first_or_404()
+    return jsonify(device.to_dict(enabled=enabled, now=datetime.now())), 200
 
 
 @lock_bp.route("/unlock-token/verify", methods=["POST"])

@@ -4,7 +4,8 @@ import { reactive, toRefs, onScopeDispose } from 'vue'
 import { mfa, lock } from '../../shared/api/index.ts'
 import { createGuestFlow } from './guestFlow.js'
 import CommandStatus from '../door/CommandStatus.vue'
-import AppIcon from '../../shared/ui/AppIcon.vue'
+import BrandMark from '../../shared/ui/BrandMark.vue'
+import AppearanceToggle from '../../shared/ui/AppearanceToggle.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
 const state = reactive({
   code: '',
@@ -30,15 +31,12 @@ onScopeDispose(flow.dispose)
 </script>
 <template>
   <div class="guest-page">
-    <div class="brand">
-      <div class="brand-symbol"><AppIcon name="lock" :size="22" /></div>
-      <div>
-        <div class="brand-name">SmartLock</div>
-        <p class="subtext">访客通行</p>
+    <AppearanceToggle v-glass class="auth-appearance" />
+    <main v-glass="'sheet'" data-room class="guest-card">
+      <div class="brand">
+        <BrandMark />
+        <strong class="brand-name">门序</strong>
       </div>
-    </div>
-    <main class="panel guest-card">
-      <div class="empty-icon"><AppIcon name="guests" :size="26" /></div>
       <h1>{{ commandId ? '查看执行结果' : '访客通行' }}</h1>
       <div class="steps">
         <div class="step step--active">01 · 验证凭证</div>

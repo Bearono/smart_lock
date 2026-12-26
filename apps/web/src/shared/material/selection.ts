@@ -15,6 +15,54 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
     previous = 0,
     initialized = false
   let observer: ResizeObserver | null = null
+  // Dragging moves only the capsule. The underlying links keep their
+  // native click, keyboard, and screen-reader navigation.
+  const events = new AbortController()
+  let drag: { pointer: number; start: number; moving: boolean } | null = null
+  function start(event: PointerEvent) {
+    const nav = element.value
+    if (
+      !nav ||
+      !event.isPrimary ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      !nav.hasAttribute('data-glass') ||
+      !(event.target instanceof Element && event.target.closest('a'))
+    )
+      return
+    drag = { pointer: event.pointerId, start: event.clientX, moving: false }
+  }
+  function move(event: PointerEvent) {
+    const nav = element.value
+    if (!nav || drag?.pointer !== event.pointerId) return
+    if (!drag.moving) {
+      if (Math.abs(event.clientX - drag.start) < 8) return
+      nav.setPointerCapture(event.pointerId)
+      drag.moving = true
+      nav.dataset.dragging = ''
+    }
+    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('a')
+    if (!hit || !nav.contains(hit)) return
+    const x = event.clientX - nav.getBoundingClientRect().left - nav.clientLeft
+    const pull = reduced.matches ? 0 : (x - hit.offsetLeft - hit.offsetWidth / 2) * 0.65
+    measure(hit, pull)
+  }
+  function stop(event?: PointerEvent) {
+    if (!drag || (event && event.pointerId !== drag.pointer)) return
+    const moving = drag.moving
+    drag = null
+    const nav = element.value
+    if (!moving || !nav) return
+    delete nav.dataset.dragging
+    if (event?.type === 'pointerup') {
+      const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('a')
+      if (hit && nav.contains(hit)) hit.click()
+    }
+    measure()
+  }
   function paint() {
     const nav = element.value
     if (!nav) return
@@ -40,9 +88,9 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
     if (current.every((state) => springSettled(state, state.target))) finish()
     else frame = requestAnimationFrame(tick)
   }
-  function measure() {
+  function measure(preview?: HTMLElement, pull = 0) {
     const nav = element.value
-    const active = nav?.querySelector<HTMLElement>('a[aria-current="page"]')
+    const active = preview ?? nav?.querySelector<HTMLElement>('a[aria-current="page"]')
     if (!nav) return
     nav.dataset.selection = ''
     nav.style.setProperty('--selection-opacity', active ? '1' : '0')
@@ -52,7 +100,7 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
       return
     }
     const bounds = {
-      x: active.offsetLeft,
+      x: active.offsetLeft + pull,
       y: active.offsetTop,
       w: active.offsetWidth,
       h: active.offsetHeight
@@ -63,16 +111,30 @@ export function useFloatingSelection(element: Ref<HTMLElement | null>, route: ()
       initialized = true
     } else if (!frame) frame = requestAnimationFrame(tick)
   }
+  function layoutChanged() {
+    stop()
+    initialized = false
+    measure()
+  }
   watch(route, () => nextTick(measure), { flush: 'post' })
   onMounted(() => {
     measure()
-    observer = new ResizeObserver(measure)
-    if (element.value) observer.observe(element.value)
-    reduced.addEventListener('change', measure)
+    observer = new ResizeObserver(layoutChanged)
+    const nav = element.value
+    if (nav) {
+      observer.observe(nav)
+      const options = { signal: events.signal, passive: true }
+      nav.addEventListener('pointerdown', start, options)
+      nav.addEventListener('pointermove', move, options)
+      window.addEventListener('pointerup', stop, options)
+      window.addEventListener('pointercancel', stop, options)
+      window.addEventListener('blur', layoutChanged, options)
+      reduced.addEventListener('change', layoutChanged, options)
+    }
   })
   onBeforeUnmount(() => {
     observer?.disconnect()
-    reduced.removeEventListener('change', measure)
+    events.abort()
     cancelAnimationFrame(frame)
   })
 }

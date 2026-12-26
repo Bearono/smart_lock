@@ -76,6 +76,41 @@ test('malformed telemetry and disabled devices cannot produce trusted indication
   assert.throws(() => parseDevice({ ...valid, is_online: 'yes' }))
 })
 
+test('connection, hardware feedback and attention remain independent', async () => {
+  const { parseDevice } = await import('../src/shared/api/contracts.ts')
+  const { deviceHealth } = await import('../src/features/administration/deviceHealth.ts')
+  const report = {
+    device_id: 'front',
+    is_online: true,
+    enabled: true,
+    connection: 'ONLINE',
+    reported_status: 'LOCKED',
+    camera_status: 'ONLINE',
+    actuator_status: 'AVAILABLE',
+    execution_mode: 'SIMULATED',
+    battery: 0
+  }
+  const good = parseDevice(report)
+  assert.equal(deviceHealth(good).attention, false)
+  assert.equal(good.battery, 0)
+  assert.equal(deviceHealth(good, true).online, false)
+  const broken = parseDevice({ ...report, actuator_status: 'ERROR' })
+  assert.equal(broken.reported_status, 'UNKNOWN')
+  assert.equal(deviceHealth(broken).attention, true)
+  assert.equal(deviceHealth(broken).online, true)
+  for (const connection of ['NEVER_SEEN', 'CLOCK_SKEW', 'OFFLINE', 'other', ['ONLINE']]) {
+    const parsed = parseDevice({ ...report, connection })
+    assert.equal(parsed.is_online, false)
+    assert.equal(parsed.battery, null)
+    assert.equal(parsed.reported_status, 'UNKNOWN')
+    assert.equal(parsed.execution_mode, 'UNKNOWN')
+    assert.equal(deviceHealth(parsed).attention, true)
+  }
+  const disabled = parseDevice({ ...report, enabled: false })
+  assert.equal(disabled.reported_status, 'UNKNOWN')
+  assert.equal(deviceHealth(disabled).attention, false)
+})
+
 test('a stale session lookup cannot clear a newer login', async () => {
   const { setAccount, clearAccount, ensureAccount, account } = await import(
     '../src/shared/lib/account.ts'

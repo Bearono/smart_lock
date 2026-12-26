@@ -55,6 +55,7 @@ def upgrade_schema():
         "alarm_logs": {
             "device_id": "VARCHAR(50)",
             "status": "VARCHAR(20) DEFAULT 'pending'",
+            "revision": "INTEGER NOT NULL DEFAULT 0",
             "handled_by": "VARCHAR(80)",
             "handled_at": "DATETIME",
         },

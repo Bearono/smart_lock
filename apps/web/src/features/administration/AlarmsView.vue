@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import type { Alarm } from '../../shared/api/records'
-import { ref, watch } from 'vue'
+import type { Alarm, AlarmStatus } from '../../shared/api/records'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import AlarmHistory from './AlarmHistory.vue'
+import { alarmStatuses as labels } from './alarmStatuses'
 import { alarm } from '../../shared/api/index.ts'
 import { useResource } from '../../shared/lib/useResource.ts'
 import { errorMessage, serverTime, alarmLabel } from '../../shared/lib/presentation.js'
@@ -13,34 +16,55 @@ import PrivateSnapshot from '../camera/PrivateSnapshot.vue'
 import PaginationBar from '../../shared/ui/PaginationBar.vue'
 const page = ref(1)
 const pageSize = 20
-const filter = ref('pending'),
+const route = useRoute()
+const router = useRouter()
+const deviceId = computed(() =>
+  typeof route.query.device_id === 'string' ? route.query.device_id : ''
+)
+const search = ref('')
+watch(
+  deviceId,
+  (value) => {
+    search.value = value
+  },
+  { immediate: true }
+)
+function selectDoor(value: string) {
+  search.value = value.trim()
+  void router.replace({ query: { ...route.query, device_id: search.value || undefined } })
+}
+const filter = ref<AlarmStatus | ''>('pending'),
+  note = ref(''),
   detail = ref<Alarm | null>(null),
   busy = ref(false),
   mutationError = ref('')
-const labels: Record<string, string> = { pending: '待处理', resolved: '已解决', ignored: '已忽略' }
+const emailStatus = ref('')
 const emailLabels: Record<string, string> = {
   pending: '等待发送',
   sending: '正在发送',
   untracked: '无投递记录',
   sent: '已发送',
   failed: '发送失败',
-  disabled: '未启用',
-  queued: '已入队'
+  disabled: '未启用'
 }
-const resource = useResource(() => alarm.list(filter.value || undefined, pageSize, page.value), {
-  items: [] as Alarm[],
-  total: 0
-})
+const resource = useResource(
+  () =>
+    alarm.list(filter.value || undefined, pageSize, page.value, deviceId.value, emailStatus.value),
+  {
+    items: [] as Alarm[],
+    total: 0
+  }
+)
 const { data, loading, error } = resource
 watch(
-  filter,
+  [filter, emailStatus, deviceId],
   () => {
     page.value = 1
   },
   { flush: 'sync' }
 )
 watch(
-  [filter, page],
+  [filter, emailStatus, deviceId, page],
   () => {
     data.value = { items: [], total: 0 }
     void resource.load()
@@ -51,12 +75,12 @@ watch(data, ({ total }) => {
   const last = Math.max(1, Math.ceil(total / pageSize))
   if (!loading.value && page.value > last) page.value = last
 })
-async function update(status: string) {
+async function update(status: AlarmStatus) {
   if (busy.value || !detail.value) return
   busy.value = true
   mutationError.value = ''
   try {
-    await alarm.update(detail.value.id, status, detail.value.status)
+    await alarm.update(detail.value, status, note.value)
     detail.value = null
     await resource.load()
   } catch (failure) {
@@ -70,6 +94,7 @@ async function update(status: string) {
   }
 }
 function openDetail(item: Alarm) {
+  note.value = ''
   detail.value = item
   mutationError.value = ''
 }
@@ -82,7 +107,7 @@ function openDetail(item: Alarm) {
     <InlineNotice v-if="!detail && mutationError" tone="warning">{{ mutationError }}</InlineNotice>
     <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
     <section class="panel">
-      <div class="filters">
+      <form class="filters" @submit.prevent="selectDoor(search)">
         <div class="field">
           <label for="alarm-status">处理状态</label>
           <select id="alarm-status" v-model="filter">
@@ -92,13 +117,38 @@ function openDetail(item: Alarm) {
             <option value="ignored">已忽略</option>
           </select>
         </div>
-      </div>
+        <div class="field">
+          <label for="alarm-email">邮件投递</label>
+          <select id="alarm-email" v-model="emailStatus">
+            <option value="">全部投递状态</option>
+            <option v-for="(label, value) in emailLabels" :key="value" :value="value">
+              {{ label }}
+            </option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="alarm-device">设备编号</label>
+          <input
+            id="alarm-device"
+            v-model="search"
+            type="search"
+            placeholder="全部设备"
+            pattern="[a-zA-Z0-9_\-]{1,50}"
+            maxlength="50"
+          />
+        </div>
+        <button class="button" type="submit">筛选</button>
+        <button v-if="deviceId" class="table-action" type="button" @click="selectDoor('')">
+          清除设备筛选
+        </button>
+      </form>
       <div v-if="loading" class="loading-line" />
       <div class="table-scroll">
         <table v-if="data.items.length" class="responsive-table">
           <thead>
             <tr>
               <th>时间</th>
+              <th>设备</th>
               <th>类型</th>
               <th>消息</th>
               <th>状态</th>
@@ -108,6 +158,7 @@ function openDetail(item: Alarm) {
           <tbody>
             <tr v-for="item in data.items" :key="item.id">
               <td data-label="时间">{{ serverTime(item.time) }}</td>
+              <td data-label="设备" class="mono">{{ item.device_id || '系统' }}</td>
               <td data-label="类型">{{ alarmLabel(item.type) }}</td>
               <td data-label="消息" style="max-width: 420px">{{ item.message }}</td>
               <td data-label="状态">
@@ -122,6 +173,9 @@ function openDetail(item: Alarm) {
                 >
                   {{ labels[item.status] || item.status }}
                 </StatusBadge>
+                <span v-if="item.email_status === 'failed'" class="badge badge--danger">
+                  邮件发送失败
+                </span>
               </td>
               <td data-label="操作">
                 <button class="table-action" @click="openDetail(item)">查看与处理</button>
@@ -136,7 +190,7 @@ function openDetail(item: Alarm) {
               ? '正在加载报警'
               : error
                 ? '报警加载失败'
-                : filter === 'pending'
+                : !emailStatus && !deviceId && filter === 'pending'
                   ? '当前没有待处理报警'
                   : '暂无匹配报警'
           "
@@ -155,11 +209,23 @@ function openDetail(item: Alarm) {
   </div>
   <AppDialog v-if="detail" title="报警详情" @close="!busy && (detail = null)">
     <div class="stack">
-      <StatusBadge :tone="detail.status === 'pending' ? 'warning' : 'neutral'">
-        {{ labels[detail.status] || detail.status }}
-      </StatusBadge>
-      <p>{{ detail.message }}</p>
+      <div>
+        <StatusBadge
+          :tone="
+            detail.status === 'pending'
+              ? 'warning'
+              : detail.status === 'resolved'
+                ? 'success'
+                : 'neutral'
+          "
+        >
+          {{ labels[detail.status] || detail.status }}
+        </StatusBadge>
+      </div>
+      <p class="alarm-message">{{ detail.message }}</p>
       <dl class="detail-list">
+        <dt>设备编号</dt>
+        <dd>{{ detail.device_id || '系统' }}</dd>
         <dt>类型</dt>
         <dd>{{ alarmLabel(detail.type) }}</dd>
         <dt>发生时间</dt>
@@ -167,11 +233,22 @@ function openDetail(item: Alarm) {
         <dt>处理人</dt>
         <dd>{{ detail.handled_by || '尚未处理' }}</dd>
         <dt>处理时间</dt>
-        <dd>{{ serverTime(detail.handled_at) }}</dd>
+        <dd>{{ detail.handled_at ? serverTime(detail.handled_at) : '—' }}</dd>
         <dt>邮件通知</dt>
         <dd>{{ emailLabels[detail.email_status] || detail.email_status || '未提供' }}</dd>
       </dl>
       <PrivateSnapshot v-if="detail.snapshot" :path="detail.snapshot" title="报警快照" />
+      <AlarmHistory :key="detail.id" :alarm-id="detail.id" :revision="detail.revision" />
+      <div class="field">
+        <label for="alarm-note">处理备注（选填）</label>
+        <input
+          id="alarm-note"
+          v-model="note"
+          maxlength="200"
+          placeholder="请勿填写口令或个人信息"
+          :disabled="busy"
+        />
+      </div>
       <InlineNotice v-if="mutationError" tone="danger">{{ mutationError }}</InlineNotice>
       <div class="button-group">
         <button

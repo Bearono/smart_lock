@@ -5,7 +5,7 @@ from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 
 from app.extensions import db
-from app.models import Device, DeviceProvisioning
+from app.models import Device, DeviceSecuritySession
 from app.secure_payload import decrypt_secure_payload
 from app.permissions import current_user, permitted_devices, require_device
 
@@ -36,9 +36,12 @@ def heartbeat():
         "UNLOCKED",
     ):
         return jsonify(msg="Unavailable actuator cannot confirm a lock state"), 400
+    address = data.get("ip") or request.remote_addr
+    if not isinstance(address, str):
+        return jsonify(msg="Invalid device IP address"), 400
     try:
-        address = str(ipaddress.ip_address(data.get("ip") or request.remote_addr))
-    except (ValueError, TypeError):
+        address = str(ipaddress.ip_address(address))
+    except ValueError:
         return jsonify(msg="Invalid device IP address"), 400
 
     device = Device.query.filter_by(device_id=device_id).first()
@@ -47,29 +50,37 @@ def heartbeat():
         db.session.add(device)
 
     device.reported_status = data.get("lock_status") or "UNKNOWN"
-    if data.get("battery") is not None:
-        device.battery = data["battery"]
+    device.battery = battery
     device.camera_status = data.get("camera_status") or "UNKNOWN"
     device.actuator_status = data.get("actuator_status") or "UNKNOWN"
     device.execution_mode = data.get("execution_mode") or "UNKNOWN"
-    if device.actuator_status in ("UNAVAILABLE", "ERROR"):
-        device.reported_status = "UNKNOWN"
 
     device.ip_address = address
     device.is_online = True
     device.last_update = datetime.now()
+    # Serialize with disable/rotation on the device row. The envelope may have
+    # been accepted before the operator revoked the session.
+    db.session.flush()
+    session = (
+        DeviceSecuritySession.query.with_entities(DeviceSecuritySession.id)
+        .filter_by(id=packet["header"]["session_id"], device_id=device_id)
+        .with_for_update()
+        .first()
+    )
+    if session is None:
+        db.session.rollback()
+        return jsonify(msg="Device session revoked", code="SECURITY_SESSION_INVALID"), 401
+    snapshot = device.to_dict(enabled=True, now=device.last_update)
     db.session.commit()
 
-    return jsonify({"msg": "Heartbeat received", "device": device.to_dict()}), 200
+    return jsonify(msg="Heartbeat received", device=snapshot), 200
 
 
 @device_bp.route("/status", methods=["GET"])
 @jwt_required()
 def get_device_status():
     device_id = request.args.get("device_id")
-    query = db.session.query(Device, DeviceProvisioning.enabled).outerjoin(
-        DeviceProvisioning, DeviceProvisioning.device_id == Device.device_id
-    )
+    query = Device.status_query()
     user = current_user()
     if user.role != "admin":
         query = query.filter(Device.device_id.in_(permitted_devices(user)))
@@ -77,17 +88,16 @@ def get_device_status():
         require_device(device_id)
         query = query.filter(Device.device_id == device_id)
 
-    devices = query.order_by(Device.last_update.desc()).all()
+    devices = query.order_by(Device.device_id.asc()).all()
 
     if device_id and not devices:
         return jsonify({"msg": "Device not found"}), 404
 
-    data = []
-    for device, enabled in devices:
-        item = device.to_dict()
-        item["enabled"] = bool(enabled)
-        item["is_online"] = item["is_online"] and item["enabled"]
-        data.append(item)
+    now = datetime.now()
+    data = [
+        device.to_dict(enabled=enabled, now=now, include_network=user.role == "admin")
+        for device, enabled in devices
+    ]
     if device_id:
         return jsonify(data[0]), 200
     return jsonify(data), 200

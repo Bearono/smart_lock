@@ -39,7 +39,6 @@ import java.io.ByteArrayInputStream;
 
 /** Mobile shell for the same authenticated door workflow as the web client. */
 public final class MainActivity extends Activity {
-    private static final int BLUE = 0xff005ecb, INK = 0xff1c1c1e, MUTED = 0xff595963;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private FrameLayout content;
     private ScrollView connectionPage, errorPage;
@@ -58,7 +57,7 @@ public final class MainActivity extends Activity {
         verificationPage = state != null && state.getBoolean("verificationPage");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout root = column();
-        root.setBackgroundColor(0xfff5f6f8);
+        root.setBackgroundColor(getColor(R.color.canvas));
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 android.graphics.Insets edges = insets.getInsets(
@@ -70,12 +69,12 @@ public final class MainActivity extends Activity {
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(18), dp(4), dp(12), dp(4));
-        toolbar.setBackgroundColor(Color.WHITE);
+        toolbar.setBackgroundColor(getColor(R.color.panel));
         LinearLayout brand = column();
-        TextView title = text("安居 · SmartLock", 17, INK);
+        TextView title = text(getString(R.string.app_name), 17, getColor(R.color.ink));
         title.setTypeface(null, Typeface.BOLD);
         brand.addView(title);
-        connectionStatus = text("连接你的家", 12, MUTED);
+        connectionStatus = text("连接你的家", 12, getColor(R.color.muted));
         connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         brand.addView(connectionStatus);
         toolbar.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
@@ -83,7 +82,7 @@ public final class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(-2, dp(48)));
         root.addView(toolbar);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setProgressTintList(ColorStateList.valueOf(BLUE));
+        progress.setProgressTintList(ColorStateList.valueOf(getColor(R.color.accent)));
         progress.setVisibility(View.INVISIBLE);
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
         content = new FrameLayout(this);
@@ -102,28 +101,32 @@ public final class MainActivity extends Activity {
 
     private void buildConnectionPage() {
         LinearLayout body = paddedColumn();
-        body.addView(text("⌂", 48, BLUE));
-        TextView title = text("连接我的家", 28, INK);
+        android.widget.ImageView mark = new android.widget.ImageView(this);
+        mark.setImageResource(R.drawable.ic_lock);
+        mark.setBackground(rounded(getColor(R.color.icon_background), 18));
+        body.addView(mark, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        TextView title = text("连接我的家", 28, getColor(R.color.ink));
         title.setTypeface(null, Typeface.BOLD);
         body.addView(title);
         LinearLayout card = paddedColumn();
-        card.setBackground(rounded(Color.WHITE, 24));
+        card.setBackground(rounded(getColor(R.color.panel), 28));
+        card.setElevation(dp(3));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
         cardParams.topMargin = dp(28);
         body.addView(card, cardParams);
-        card.addView(text("服务地址", 16, INK));
+        card.addView(text("服务地址", 16, getColor(R.color.ink)));
         endpoint = new EditText(this);
         endpoint.setContentDescription("门锁服务 HTTPS 地址");
         endpoint.setHint("https://lock.example.com:8443");
         endpoint.setSingleLine(true);
         endpoint.setTextSize(16);
-        endpoint.setTextColor(INK);
-        endpoint.setHintTextColor(MUTED);
+        endpoint.setTextColor(getColor(R.color.ink));
+        endpoint.setHintTextColor(getColor(R.color.muted));
         endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         endpoint.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         endpoint.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(512)});
         card.addView(endpoint, new LinearLayout.LayoutParams(-1, dp(60)));
-        card.addView(text("填写部署时提供的 HTTPS 地址，并保持手机与服务网络连通。", 14, MUTED));
+        card.addView(text("填写部署时提供的 HTTPS 地址，并保持手机与服务网络连通。", 14, getColor(R.color.muted)));
         connectButton = button("连接我的家", true, this::connect);
         addAction(card, connectButton);
         returnButton = button("返回门锁", false, () -> {
@@ -139,16 +142,16 @@ public final class MainActivity extends Activity {
     private void buildErrorPage() {
         LinearLayout body = paddedColumn();
         body.setGravity(Gravity.CENTER_VERTICAL);
-        errorTitle = text("暂时无法连接", 26, INK);
+        errorTitle = text("暂时无法连接", 26, getColor(R.color.ink));
         errorTitle.setTypeface(null, Typeface.BOLD);
-        errorDetail = text("", 16, MUTED);
+        errorDetail = text("", 16, getColor(R.color.muted));
         errorDetail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(errorTitle);
         body.addView(errorDetail);
         addAction(body, button("重新连接", true, this::retry));
         addAction(body, button("检查连接设置", false, () -> showSettings(true)));
         errorPage = scroll(body);
-        errorPage.setBackgroundColor(0xfff5f6f8);
+        errorPage.setBackgroundColor(getColor(R.color.canvas));
         errorPage.setVisibility(View.GONE);
         content.addView(errorPage);
     }
@@ -192,7 +195,7 @@ public final class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setSafeBrowsingEnabled(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        created.setBackgroundColor(0xfff5f6f8);
+        created.setBackgroundColor(getColor(R.color.canvas));
         created.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(created, false);
@@ -346,9 +349,9 @@ public final class MainActivity extends Activity {
     private Button button(String label, boolean primary, Runnable action) {
         Button view = new Button(this); view.setText(label); view.setTextSize(15); view.setAllCaps(false);
         view.setMinHeight(dp(48)); view.setPadding(dp(16), dp(8), dp(16), dp(8));
-        view.setTextColor(primary ? Color.WHITE : BLUE);
-        view.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22005ecb),
-                rounded(primary ? BLUE : 0xffeaf2ff, 16), null));
+        view.setTextColor(primary ? Color.WHITE : getColor(R.color.accent));
+        view.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(getColor(R.color.action_ripple)),
+                rounded(primary ? getColor(R.color.action) : getColor(R.color.accent_soft), 28), null));
         view.setOnClickListener(v -> action.run()); return view;
     }
     private void addAction(LinearLayout parent, Button button) {

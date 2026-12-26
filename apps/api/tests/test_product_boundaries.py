@@ -809,8 +809,9 @@ class ProductBoundaryTests(unittest.TestCase):
             def fail(_):
                 raise OSError("offline fixture")
 
-            with self.assertLogs("app.notifications", level="ERROR"):
+            with self.assertLogs("app.notifications", level="ERROR") as logs:
                 self.assertEqual(deliver_pending(sender=fail), 1)
+            self.assertNotIn("offline fixture", " ".join(logs.output))
             delivery = db.session.get(AlarmDelivery, alarm_id)
             self.assertEqual(delivery.status, "pending")
             self.assertEqual(delivery.attempts, 1)

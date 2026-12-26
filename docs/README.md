@@ -14,6 +14,7 @@
 | [设备运行契约](reference/device-protocol.md) | 执行器、幂等、反馈和故障恢复           |
 | [安全基线](security.md)                      | 会话、协议、静态数据保护和密钥生命周期 |
 | [验证与支持范围](acceptance.md)              | 软件验收、实机记录与现场复验项目       |
+| [工程对标](design/industrial-readiness.md) | 参考项目、异常复核、隔离验收和现场证据 |
 | [视觉系统](design/visual-system.md)          | 布局、材质、交互和无障碍               |
 
 组件内部入口见各组件 README。版本变更与安装包见 [GitHub Releases](https://github.com/Bearono/smart_lock/releases)，贡献流程见 [CONTRIBUTING](../.github/CONTRIBUTING.md)。

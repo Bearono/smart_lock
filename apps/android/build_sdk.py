@@ -120,6 +120,9 @@ def main():
     shutil.copytree(ROOT / "app/src/main/res", resources_dir, dirs_exist_ok=True)
     strings = ET.parse(resources_dir / "values/strings.xml")
     strings.find("./string[@name='default_service_url']").text = args.endpoint
+    app_name = strings.find("./string[@name='app_name']")
+    if not args.release:
+        app_name.text += " 开发版"
     strings.write(resources_dir / "values/strings.xml", encoding="utf-8", xml_declaration=True)
     if ca_bytes:
         (resources_dir / "raw").mkdir(exist_ok=True)
@@ -136,8 +139,6 @@ def main():
     manifest.getroot().set("package", "org.smartlock.course")
     application = manifest.getroot().find("application")
     application.set(f"{{{ANDROID}}}debuggable", "false" if args.release else "true")
-    if not args.release:
-        application.set(f"{{{ANDROID}}}label", "安居 SmartLock 开发版")
     manifest.write(build / "AndroidManifest.xml", encoding="utf-8", xml_declaration=True)
     run(aapt2, "compile", "--dir", resources_dir, "-o", build / "resources.zip")
     package_name = "org.smartlock.course" if args.release else "org.smartlock.course.dev"
@@ -275,6 +276,7 @@ def main():
     metadata = f"package: name='{package_name}' versionCode='{version['versionCode']}' versionName='{version['versionName']}'"
     if (
         not badging.startswith(metadata)
+        or f"application-label:'{app_name.text}'" not in badging.splitlines()
         or ("application-debuggable" in badging.splitlines()) == args.release
     ):
         raise ValueError("Packaged application identity, version or debugging mode is incorrect")

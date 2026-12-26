@@ -1,2 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources><color name="icon_background">#EAF2FF</color></resources>
+<resources>
+    <color name="icon_background">#F5F1E7</color>
+    <color name="action">#355E4F</color>
+    <color name="action_ripple">#2B355E4F</color>
+    <color name="canvas">#F5F6F2</color>
+    <color name="panel">#FFFEFA</color>
+    <color name="ink">#24352D</color>
+    <color name="muted">#535F57</color>
+    <color name="accent">#355E4F</color>
+    <color name="accent_soft">#E5EEE8</color>
+</resources>

@@ -6,6 +6,7 @@ export interface Device {
   camera_status: 'ONLINE' | 'OFFLINE' | 'ERROR' | 'UNKNOWN'
   actuator_status: 'AVAILABLE' | 'UNAVAILABLE' | 'ERROR' | 'UNKNOWN'
   execution_mode: 'PHYSICAL' | 'SIMULATED' | 'UNKNOWN'
+  connection: 'ONLINE' | 'OFFLINE' | 'NEVER_SEEN' | 'DISABLED' | 'CLOCK_SKEW' | 'UNKNOWN'
   is_online: boolean
   enabled: boolean
   battery: number | null
@@ -33,16 +34,36 @@ export function parseDevice(value: unknown): Device {
   )
     throw new Error('设备信息不完整，请重新获取')
   const enabled = item.enabled === undefined || item.enabled === true
+  const connection = !enabled
+    ? 'DISABLED'
+    : item.connection === undefined
+      ? item.is_online
+        ? 'ONLINE'
+        : 'OFFLINE'
+      : deviceState(item.connection, ['ONLINE', 'OFFLINE', 'NEVER_SEEN', 'CLOCK_SKEW'])
+  const online = connection === 'ONLINE' && item.is_online
+  const actuator = online
+    ? deviceState(item.actuator_status, ['AVAILABLE', 'UNAVAILABLE', 'ERROR'])
+    : 'UNKNOWN'
+  const feedback = online && actuator !== 'UNAVAILABLE' && actuator !== 'ERROR'
   return {
+    connection: connection === 'ONLINE' && !online ? 'UNKNOWN' : connection,
     device_id: item.device_id,
     display_name: nullableString(item.display_name),
-    reported_status: deviceState(item.reported_status, ['LOCKED', 'UNLOCKED']),
-    camera_status: deviceState(item.camera_status, ['ONLINE', 'OFFLINE', 'ERROR']),
-    actuator_status: deviceState(item.actuator_status, ['AVAILABLE', 'UNAVAILABLE', 'ERROR']),
-    execution_mode: deviceState(item.execution_mode, ['PHYSICAL', 'SIMULATED']),
-    is_online: enabled && item.is_online,
+    reported_status: feedback
+      ? deviceState(item.reported_status, ['LOCKED', 'UNLOCKED'])
+      : 'UNKNOWN',
+    camera_status: online
+      ? deviceState(item.camera_status, ['ONLINE', 'OFFLINE', 'ERROR'])
+      : 'UNKNOWN',
+    actuator_status: actuator,
+    execution_mode: online
+      ? deviceState(item.execution_mode, ['PHYSICAL', 'SIMULATED'])
+      : 'UNKNOWN',
+    is_online: online,
     enabled,
     battery:
+      online &&
       typeof item.battery === 'number' &&
       Number.isInteger(item.battery) &&
       item.battery >= 0 &&

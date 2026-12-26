@@ -34,11 +34,26 @@ export interface Activity {
   failure_reason?: string
   snapshot?: string | null
 }
+export type AlarmStatus = 'pending' | 'resolved' | 'ignored'
+export interface AlarmTransition {
+  revision: number
+  from_status: AlarmStatus
+  to_status: AlarmStatus
+  actor: string
+  changed_at: string
+  note: string | null
+}
+export interface AlarmHistory {
+  items: AlarmTransition[]
+  next_before: number | null
+}
 export interface Alarm {
   id: number
+  device_id: string | null
+  revision: number
   time: string
   type: string
-  status: string
+  status: AlarmStatus
   message: string
   handled_by: string | null
   handled_at: string | null

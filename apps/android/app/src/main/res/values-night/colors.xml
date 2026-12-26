@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="canvas">#171916</color>
+    <color name="panel">#242824</color>
+    <color name="ink">#F9FAF6</color>
+    <color name="muted">#C5CDC6</color>
+    <color name="accent">#B6D5C3</color>
+    <color name="accent_soft">#283D34</color>
+</resources>

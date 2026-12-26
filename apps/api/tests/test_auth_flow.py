@@ -628,15 +628,37 @@ class AuthFlowTests(unittest.TestCase):
         )
         self.assertEqual(response.json["device"]["reported_status"], "UNKNOWN")
 
+    def test_session_revoked_before_heartbeat_write_cannot_restore_online_status(self):
+        from app.provisioning import revoke_device_capabilities
+        from app.secure_payload import decrypt_secure_payload
+
+        packet = self.packet({"request_id": "heartbeat", "nonce": "unused"}, lock_status="UNLOCKED")
+
+        def revoke_after_acceptance(value):
+            payload = decrypt_secure_payload(value)
+            revoke_device_capabilities("door_a")
+            db.session.commit()
+            return payload
+
+        with patch("app.routes.device.decrypt_secure_payload", side_effect=revoke_after_acceptance):
+            response = self.post("/api/device/heartbeat", packet, False)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json["code"], "SECURITY_SESSION_INVALID")
+        with self.app.app_context():
+            door = Device.query.filter_by(device_id="door_a").one()
+            self.assertIsNone(door.last_update)
+            self.assertFalse(door.is_online)
+
     def test_heartbeat_without_measurements_does_not_refresh_old_observations(self):
         challenge = {"request_id": "heartbeat", "nonce": "unused"}
         for fields in ({"actuator_status": "ERROR"}, {}):
-            old = self.packet(challenge, lock_status="LOCKED", camera_status="ONLINE")
+            old = self.packet(challenge, lock_status="LOCKED", camera_status="ONLINE", battery=40)
             self.assertEqual(self.post("/api/device/heartbeat", old, False).status_code, 200)
             result = self.post("/api/device/heartbeat", self.packet(challenge, **fields), False)
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.json["device"]["reported_status"], "UNKNOWN")
             self.assertEqual(result.json["device"]["camera_status"], "UNKNOWN")
+            self.assertIsNone(result.json["device"]["battery"])
 
     def test_consumption_rolls_back_if_commit_fails(self):
         credential = self.issued()

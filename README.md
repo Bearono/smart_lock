@@ -1,10 +1,10 @@
-# 安居 · SmartLock
+# 门序 · SmartLock
 
 [![CI](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Bearono/smart_lock/actions/workflows/verify.yml)
 
-SmartLock 是一套支持树莓派人脸识别的门禁系统。住户走到门前，设备完成人脸识别和活体检测，后台核对登记状态与通行权限。授权通过后，ARM64 模拟门锁解锁，约五秒后自动复锁。
+门序是一套支持树莓派人脸识别的门禁系统。住户走到门前，设备完成人脸识别和活体检测，后台核对登记状态与通行权限。授权通过后，ARM64 模拟门锁解锁，约五秒后自动复锁。
 
-[部署](deploy/README.md) · [架构](docs/architecture.md) · [开发](docs/development.md) · [API 参考](docs/reference/api.md) · [文档目录](docs/README.md)
+[部署](deploy/README.md) · [架构](docs/architecture.md) · [开发](docs/development.md) · [API 参考](docs/reference/api.md) · [工程对标](docs/design/industrial-readiness.md) · [文档目录](docs/README.md)
 
 ## 快速体验
 
@@ -30,7 +30,7 @@ python manage.py rehearse
 
 **[下载 Android 1.1.0 联调包](https://github.com/Bearono/smart_lock/releases/download/v1.1.0/SmartLock-1.1.0.apk)** · [发布说明与校验文件](https://github.com/Bearono/smart_lock/releases/tag/v1.1.0)
 
-联调包使用随包提供的 CA 证书，默认连接 `https://localhost:8443`。当前源码版本为 1.2.0。使用 USB 转发时，保持手机连接并在电脑执行 `adb reverse tcp:8443 tcp:8443`。其他部署请按客户端指南核对服务地址和证书。
+已发布的 1.1.0 联调包保留原显示名，使用随包提供的 CA 证书，默认连接 `https://localhost:8443`。当前源码版本为 1.2.0。使用 USB 转发时，保持手机连接并在电脑执行 `adb reverse tcp:8443 tcp:8443`。其他部署请按客户端指南核对服务地址和证书。
 
 ## 日常运行
 
@@ -62,6 +62,8 @@ python manage.py stack stop
 python manage.py check
 python manage.py verify --output releases/verification
 ```
+
+安装 Docker 后可运行 `python manage.py verify-docker --verification releases/verification`。该命令使用新建的测试证书和数据卷，核对四个镜像、HTTPS 会话、报警处理和 ARM64 模拟锁。首次构建会编译 dlib。详见[隔离验收与现场核验](docs/design/industrial-readiness.md)。
 
 CI 还检查 Compose 配置、浏览器交互、Android 构建、容器部署和两种架构的设备镜像。模拟门锁结果标记为 `SIMULATED`。实机验证范围见[验收说明](docs/acceptance.md)。
 

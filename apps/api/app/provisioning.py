@@ -54,6 +54,7 @@ def revoke_device_capabilities(device_id):
     """Caller commits identity changes, revocations and audit together."""
     from app.models import (
         AuthSession,
+        Device,
         DeviceSecuritySession,
         FaceEnrollment,
         GuestPass,
@@ -62,6 +63,10 @@ def revoke_device_capabilities(device_id):
     from app.door_commands import revoke_pending
     from app.entry_flow import EntryAttempt
 
+    # No feedback from a previous identity survives re-enrollment.
+    Device.query.filter_by(device_id=device_id).update(
+        {"is_online": False, "ip_address": None}, synchronize_session="fetch"
+    )
     DeviceSecuritySession.query.filter_by(device_id=device_id).delete(synchronize_session=False)
     FaceEnrollment.query.filter_by(device_id=device_id).filter(
         FaceEnrollment.status.in_(["capturing", "activating"])

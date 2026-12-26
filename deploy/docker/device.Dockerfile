@@ -4,11 +4,15 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     && apt-get -o Acquire::Retries=3 update \
     && apt-get -o Acquire::Retries=3 install -y --no-install-recommends cmake make g++ \
     && rm -rf /var/lib/apt/lists/*
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
 RUN pip install --no-cache-dir setuptools==84.2.1 wheel==0.46.2
 RUN pip wheel --no-cache-dir --no-build-isolation --no-deps --wheel-dir /wheels dlib==20.0.1
 
 FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
 # The runtime contains no compiler, GUI toolkit or device-specific driver.
 COPY --from=dlib-builder /wheels /wheels
 RUN pip install --no-cache-dir --no-index /wheels/*.whl && rm -rf /wheels
@@ -17,7 +21,7 @@ RUN pip install --no-cache-dir --no-build-isolation numpy==1.26.4 opencv-python-
 RUN groupadd -g 10001 smartlock && useradd -u 10001 -g smartlock smartlock && mkdir /data && chown smartlock:smartlock /data
 WORKDIR /app
 COPY packages/smartlock_protocol /opt/smartlock_protocol
-RUN pip install --no-cache-dir --no-deps /opt/smartlock_protocol
+RUN pip install --no-cache-dir --no-deps /opt/smartlock_protocol && pip check
 COPY apps/device/*.py /app/
 COPY apps/device/cv/code/*.py /app/cv/code/
 COPY apps/device/tests /app/tests

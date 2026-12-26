@@ -35,7 +35,7 @@ def queue_alarm(alarm):
 def send_alarm(alarm):
     config = current_app.config
     message = EmailMessage()
-    message["Subject"] = f"Smart Lock alarm #{alarm.id}: {alarm.alarm_type}"
+    message["Subject"] = f"门序 · SmartLock 报警 #{alarm.id} · {alarm.alarm_type}"
     message["From"] = config["SENDER_EMAIL"]
     message["To"] = config["RECEIVER_EMAIL"]
     message.set_content(f"Time: {alarm.timestamp}\n{alarm.message}")
@@ -102,8 +102,11 @@ def deliver_pending(limit=20, sender=None):
                 raise ValueError("Alarm payload no longer exists")
             sender(alarm)
             status = "sent"
-        except Exception:
-            logger.exception("Alarm email delivery failed for alarm %s", alarm_id)
+        except Exception as error:
+            # SMTP replies can echo recipient addresses and message content.
+            logger.error(
+                "Alarm %s delivery attempt %s failed (%s)", alarm_id, attempts, type(error).__name__
+            )
             status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
         AlarmDelivery.query.filter_by(alarm_id=alarm_id, lease_id=lease_id).update(
             {

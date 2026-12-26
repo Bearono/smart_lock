@@ -5,6 +5,8 @@ import { useRouter, useRoute } from 'vue-router'
 import { auth } from '../../shared/api/index.ts'
 import { newPasswordError, setAccount, workspacePath } from '../../shared/lib/account.ts'
 import { errorMessage } from '../../shared/lib/presentation.js'
+import BrandMark from '../../shared/ui/BrandMark.vue'
+import AppearanceToggle from '../../shared/ui/AppearanceToggle.vue'
 import AppIcon from '../../shared/ui/AppIcon.vue'
 import InlineNotice from '../../shared/ui/InlineNotice.vue'
 const router = useRouter()
@@ -139,15 +141,16 @@ onScopeDispose(() => {
 </script>
 <template>
   <div class="auth-page">
-    <main class="auth-main">
+    <AppearanceToggle v-glass class="auth-appearance" />
+    <main v-glass="'sheet'" data-room class="auth-main">
       <div class="auth-card">
-        <div class="auth-identity" aria-hidden="true"><AppIcon name="lock" :size="28" /></div>
+        <BrandMark class="auth-identity" />
         <h1 ref="heading" tabindex="-1">
           {{
             mode === 'register'
               ? '创建账户'
               : step === 0
-                ? '登录 SmartLock'
+                ? '登录门序'
                 : needsBind
                   ? '绑定身份验证器'
                   : '身份验证'
@@ -159,48 +162,61 @@ onScopeDispose(() => {
           class="form-section"
           @submit.prevent="mode === 'register' ? register() : prelogin()"
         >
-          <div class="field">
-            <label for="login-username">用户名</label>
-            <input
-              id="login-username"
-              v-model="form.username"
-              autocomplete="username"
-              maxlength="160"
-              placeholder="输入用户名"
-              required
-              :disabled="busy"
-            />
-          </div>
-          <div class="field">
-            <label for="login-password">{{ mode === 'register' ? '设置密码' : '密码' }}</label>
-            <div class="auth-password">
+          <div class="auth-fields">
+            <div class="auth-input">
+              <AppIcon name="person" />
+              <label class="sr-only" for="login-username">用户名</label>
               <input
-                id="login-password"
-                v-model="form.password"
-                :type="showPassword ? 'text' : 'password'"
-                :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
-                :minlength="mode === 'register' ? 12 : undefined"
-                placeholder="输入密码"
+                id="login-username"
+                v-model="form.username"
+                autocomplete="username"
+                maxlength="160"
+                placeholder="用户名"
                 required
                 :disabled="busy"
               />
-              <button type="button" :disabled="busy" @click="showPassword = !showPassword">
-                {{ showPassword ? '隐藏' : '显示' }}密码
-              </button>
             </div>
-            <p v-if="mode === 'register'" class="subtext">至少 12 个字符，最多 72 字节。</p>
+            <div class="auth-input">
+              <AppIcon name="lock" />
+              <label class="sr-only" for="login-password">
+                {{ mode === 'register' ? '设置密码' : '密码' }}
+              </label>
+              <div class="auth-password">
+                <input
+                  id="login-password"
+                  v-model="form.password"
+                  :type="showPassword ? 'text' : 'password'"
+                  :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
+                  :minlength="mode === 'register' ? 12 : undefined"
+                  :placeholder="mode === 'register' ? '设置密码' : '密码'"
+                  required
+                  :disabled="busy"
+                />
+                <button
+                  type="button"
+                  :disabled="busy"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  @click="showPassword = !showPassword"
+                >
+                  <AppIcon :name="showPassword ? 'eyeOff' : 'eye'" />
+                </button>
+              </div>
+            </div>
+            <div v-if="mode === 'register'" class="auth-input">
+              <AppIcon name="lock" />
+              <label class="sr-only" for="register-confirm">确认密码</label>
+              <input
+                id="register-confirm"
+                placeholder="确认密码"
+                v-model="form.confirm"
+                type="password"
+                autocomplete="new-password"
+                required
+                :disabled="busy"
+              />
+            </div>
           </div>
-          <div v-if="mode === 'register'" class="field">
-            <label for="register-confirm">确认密码</label>
-            <input
-              id="register-confirm"
-              v-model="form.confirm"
-              type="password"
-              autocomplete="new-password"
-              required
-              :disabled="busy"
-            />
-          </div>
+          <p v-if="mode === 'register'" class="subtext">密码至少 12 个字符，最多 72 字节。</p>
           <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
           <InlineNotice v-if="success" tone="success">{{ success }}</InlineNotice>
           <button v-glass="'clear'" class="button button--primary button--block" :disabled="busy">
@@ -232,11 +248,15 @@ onScopeDispose(() => {
             />
           </div>
           <InlineNotice v-if="error" tone="danger">{{ error }}</InlineNotice>
-          <button class="button button--primary" :disabled="busy || !/^\d{6}$/.test(form.code)">
+          <button
+            v-glass="'clear'"
+            class="button button--primary"
+            :disabled="busy || !/^\d{6}$/.test(form.code)"
+          >
             {{ busy ? '正在验证…' : needsBind ? '完成绑定并登录' : '确认登录' }}
           </button>
         </form>
-        <div v-glass class="auth-links">
+        <div class="auth-links">
           <button v-if="mode === 'register' || step !== 0" :disabled="busy" @click="back">
             返回登录
           </button>

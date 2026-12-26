@@ -127,7 +127,7 @@ export default {
   border: 1px solid var(--line);
   border-radius: 18px;
   overflow: hidden;
-  background: #f7f9fc;
+  background: var(--surface-subtle);
 }
 .command-result {
   padding: 16px;
@@ -140,16 +140,16 @@ export default {
   font-weight: 550;
 }
 .command-status--executed {
-  background: #eff9f3;
-  border-color: #c6e8d3;
+  background: var(--success-fill);
+  border-color: color-mix(in srgb, var(--success) 22%, transparent);
 }
 .command-status--executed p {
   color: var(--success);
 }
 .command-status--failed,
 .command-status--revoked {
-  background: #fff4f4;
-  border-color: #f0ccd0;
+  background: var(--danger-fill);
+  border-color: color-mix(in srgb, var(--danger) 22%, transparent);
 }
 .command-status--failed p,
 .command-status--revoked p {
@@ -158,8 +158,8 @@ export default {
 .command-status--unconfirmed,
 .command-status--unknown,
 .command-status--expired {
-  background: #fffaef;
-  border-color: #efdfb7;
+  background: var(--warning-fill);
+  border-color: color-mix(in srgb, var(--warning) 22%, transparent);
 }
 small {
   color: var(--muted);

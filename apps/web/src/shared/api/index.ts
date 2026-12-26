@@ -1,7 +1,7 @@
 import axios, { type AxiosResponse } from 'axios'
 import { parseDevice, parseDevices, type Device } from './contracts.ts'
 import { clearAccount } from '../lib/account.ts'
-import type { Alarm } from './records'
+import type { Alarm, AlarmHistory, AlarmStatus } from './records'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
 
@@ -98,6 +98,7 @@ async function getStatus(deviceId: string): Promise<AxiosResponse<Device>>
 async function getStatus(): Promise<AxiosResponse<Device[]>>
 async function getStatus(deviceId?: string): Promise<AxiosResponse<Device | Device[]>> {
   const response = await api.get('/api/device/status', {
+    timeout: 5000,
     params: deviceId === undefined ? undefined : { device_id: deviceId }
   })
   return {
@@ -124,17 +125,36 @@ export const mfa = {
 }
 
 export const alarm = {
-  list: async (status?: string, limit = 10, page = 1) => {
+  list: async (
+    status?: AlarmStatus,
+    limit = 10,
+    page = 1,
+    deviceId?: string,
+    emailStatus?: string
+  ) => {
     const { data, headers } = await api.get<Alarm[]>('/api/alarms', {
-      params: { status, limit, page }
+      params: {
+        status,
+        limit,
+        page,
+        device_id: deviceId || undefined,
+        email_status: emailStatus || undefined
+      }
     })
     const total = Number(headers['x-total-count'])
     return {
       data: { items: data, total: Number.isSafeInteger(total) && total >= 0 ? total : data.length }
     }
   },
-  update: (alarmId: number, status: string, expectedStatus: string) =>
-    api.patch(`/api/alarms/${alarmId}`, { status, expected_status: expectedStatus })
+  history: (alarmId: number, before?: number) =>
+    api.get<AlarmHistory>(`/api/alarms/${alarmId}/history`, { params: { before } }),
+  update: (item: Alarm, status: AlarmStatus, note: string) =>
+    api.patch(`/api/alarms/${item.id}`, {
+      status,
+      expected_status: item.status,
+      expected_revision: item.revision,
+      note: note.trim()
+    })
 }
 
 export const media = {

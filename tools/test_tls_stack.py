@@ -8,6 +8,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -150,7 +151,31 @@ with app.app_context():
                 return session.post(base + path, json=payload, headers=headers, timeout=15)
 
             response = get("/")
-            check("trusted TLS certificate and frontend response", response.status_code == 200)
+            check(
+                "trusted TLS certificate and frontend response",
+                response.status_code == 200 and "门序".encode() in response.content,
+            )
+            styles = re.findall(r'href="(/assets/[\w.-]+\.css)"', response.text)
+            sheets = [get(sheet).text for sheet in styles]
+            for name in ("entryway", "living-room"):
+                images = {
+                    asset
+                    for sheet in sheets
+                    for asset in re.findall(rf"/assets/{name}-[\w-]+\.webp", sheet)
+                }
+                check(f"bundled {name} image in frontend styles", len(images) == 1)
+                wallpaper = get(next(iter(images)))
+                check(
+                    f"local {name} WebP delivered over TLS",
+                    wallpaper.status_code == 200
+                    and wallpaper.headers.get("Content-Type") == "image/webp"
+                    and wallpaper.content[:4] == b"RIFF"
+                    and wallpaper.content[8:12] == b"WEBP",
+                )
+            check(
+                "HTTP preview readiness",
+                session.get(preview_url + "/health/ready", timeout=15).status_code == 200,
+            )
             preview = session.get(preview_url + "/", timeout=15)
             check(
                 "HTTP preview and HTTPS serve the same frontend",
@@ -248,6 +273,30 @@ with app.app_context():
                 post("/api/logout", {}, {"X-CSRF-TOKEN": "invalid"}).status_code == 401,
             )
             csrf = session.cookies.get("smartlock_csrf")
+            headers = {"X-CSRF-TOKEN": csrf}
+            check(
+                "alarm created through TLS proxy",
+                post("/api/trigger_alarm", {"type": "fixture"}, headers).status_code == 200,
+            )
+            alarm = get("/api/alarms?status=pending").json()[0]
+            url = f"/api/alarms/{alarm['id']}"
+            change = {
+                "status": "resolved",
+                "expected_revision": alarm["revision"],
+                "note": "已核对",
+            }
+            result = session.patch(base + url, json=change, headers=headers, timeout=15)
+            check(
+                "administrator transition and history agree",
+                result.status_code == 200
+                and result.json()["revision"] == 1
+                and get(url + "/history").json()["items"][0]["note"] == "已核对",
+            )
+            check(
+                "stale revision rejected by API behind proxy",
+                session.patch(base + url, json=change, headers=headers, timeout=15).status_code
+                == 409,
+            )
             check(
                 "valid CSRF logout",
                 post("/api/logout", {}, {"X-CSRF-TOKEN": csrf}).status_code == 200,

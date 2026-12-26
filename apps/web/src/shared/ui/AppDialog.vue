@@ -19,7 +19,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <dialog
-    v-glass
+    v-glass="'sheet'"
     ref="element"
     class="app-dialog"
     :class="{ 'app-dialog--wide': wide }"

@@ -3,12 +3,16 @@
 [data-glass] {
   -webkit-backdrop-filter: var(--glass-filter, var(--glass-blur));
   backdrop-filter: var(--glass-filter, var(--glass-blur));
+  box-shadow: var(--glass-shadow);
+}
+[data-glass='sheet'] {
   box-shadow:
-    inset 1px 1px 1px #ffffffde,
-    inset -1px -1px 1px #ffffff7a,
-    inset 0 0 0 2px #ffffff38,
-    0 12px 32px #25253814,
-    0 2px 6px #2525380a;
+    0 0 0 0.6px var(--glass-edge),
+    inset 1px 1px 1px var(--glass-rim),
+    inset -1px -1px 2px #ffffff47,
+    inset 0 -3px 8px #5a35151c,
+    0 3px 6px #401f0d12,
+    0 24px 64px -12px #46221340;
 }
 
 [data-glass]::after {
@@ -17,18 +21,16 @@
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  border: 2px solid transparent;
-  background: radial-gradient(
-      150px circle at var(--glass-x, 35%) var(--glass-y, 0%),
-      #fff,
-      transparent 80%
-    )
-    border-box;
+  border: 1.5px solid transparent;
+  background:
+    radial-gradient(125px circle at var(--glass-x, 30%) var(--glass-y, 0%), #fff, transparent 85%)
+      border-box,
+    linear-gradient(142deg, #ffffffd6, transparent 34%, #62311416 60%, #ffffffa6 92%) border-box;
   mask:
     linear-gradient(#fff 0 0) padding-box,
     linear-gradient(#fff 0 0);
   mask-composite: exclude;
-  opacity: var(--glass-light, 0.48);
+  opacity: var(--glass-light, 0.7);
   transition: opacity 0.22s ease;
 }
 .button,
@@ -39,6 +41,7 @@
 .account-link,
 .auth-links button,
 .auth-links a,
+.device-filters button,
 .tab {
   position: relative;
   transform: scale(var(--press-width, 1), var(--press-scale, 1));
@@ -55,6 +58,7 @@
 .account-link::before,
 .auth-links button::before,
 .auth-links a::before,
+.device-filters button::before,
 .tab::before {
   content: '';
   position: absolute;
@@ -63,15 +67,15 @@
   transform: scale(calc(1 / var(--press-width, 1)), calc(1 / var(--press-scale, 1)));
 }
 .button--primary[data-glass] {
-  background: linear-gradient(160deg, #0969d5ed, #0056bff5);
+  background: var(--action);
   border-color: #ffffff50;
   box-shadow:
-    inset 0 1px 1px #ffffff80,
-    inset 0 -1px 1px #003d8a40,
-    0 4px 12px #004aa326;
+    inset 0 1px 1px #ffffff42,
+    inset 0 -1px 1px #142b2030,
+    0 3px 8px var(--action-shadow);
 }
 .button--primary[data-glass]:hover {
-  background: var(--primary-hover);
+  background: var(--action-hover);
 }
 [style*='--press-scale'] {
   will-change: transform;
@@ -86,15 +90,30 @@
   top: 0;
   width: var(--selection-w);
   height: var(--selection-h);
-  border-radius: 18px;
-  background: linear-gradient(155deg, #fffffff2, #ffffff8c);
+  border-radius: 999px;
+  background: var(--segmented);
   box-shadow:
-    inset 0 1px 1px #fff,
-    inset 0 -1px 1px #ffffffa6,
-    0 2px 10px #202a3a12;
+    inset 0 1px 1px var(--glass-rim),
+    inset 0 -1px 1px var(--glass-border),
+    0 2px 10px #542e1814;
   transform: translate(var(--selection-x), var(--selection-y));
   opacity: var(--selection-opacity, 0);
   pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-navigation[data-selection]::before {
+    transition: scale 0.22s cubic-bezier(0.22, 1.5, 0.5, 1);
+    transform-origin: center;
+    translate: var(--selection-x) var(--selection-y);
+    transform: none;
+  }
+  .home-navigation[data-dragging]::before {
+    scale: 1.08 1.12;
+    box-shadow:
+      inset 0 1px 2px var(--glass-rim),
+      inset 0 -1px 4px var(--glass-border),
+      0 4px 14px #49210f26;
+  }
 }
 .home-navigation[data-selection] .nav-link {
   z-index: 1;
@@ -102,6 +121,20 @@
 .home-navigation[data-selection] .nav-link.router-link-active {
   background: transparent;
   box-shadow: none;
+}
+@supports not (mask-composite: exclude) {
+  [data-glass]::after {
+    display: none;
+  }
+}
+/* Leave a legible backing on systems which parse filters but disable
+   compositing in low-power or headless contexts. */
+@supports (-webkit-backdrop-filter: blur(1px)) or (-moz-appearance: none) {
+  .home-navigation[data-glass],
+  [data-scrolled] .home-header[data-glass],
+  .app-dialog[data-glass] {
+    background: rgb(var(--glass-rgb) / calc(0.83 + 0.17 * var(--material-opacity)));
+  }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   [data-glass] {
@@ -121,7 +154,7 @@
   display: none;
 }
 :root[data-material='opaque'] .button--primary[data-glass] {
-  background: var(--primary);
+  background: var(--action);
 }
 .appearance-value {
   color: var(--primary);
@@ -174,6 +207,7 @@
   .account-link,
   .auth-links button,
   .auth-links a,
+  .device-filters button,
   .tab {
     transform: none !important;
     transition: none !important;

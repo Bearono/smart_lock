@@ -10,13 +10,17 @@ body {
   margin: 0;
   isolation: isolate;
 }
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: var(--environment-wash);
+::selection {
+  color: var(--ink);
+  background: var(--accent-line);
+}
+input,
+textarea {
+  caret-color: var(--primary);
+}
+html {
+  scroll-padding-top: 88px;
+  scroll-padding-bottom: 106px;
 }
 button,
 input,
@@ -49,7 +53,7 @@ p {
   margin: 0;
 }
 h1 {
-  font-size: clamp(30px, 3.2vw, 42px);
+  font-size: clamp(30px, 3vw, 38px);
   line-height: 1.2;
   letter-spacing: -1.2px;
   font-weight: 650;
@@ -106,12 +110,10 @@ img {
 }
 .button {
   min-height: 44px;
-  border: 1px solid #ffffffd9;
+  border: 1px solid var(--glass-border);
   background: var(--glass-toolbar);
   color: var(--ink);
-  box-shadow:
-    inset 0 1px 0 #fff,
-    0 2px 8px #1c1c1e06;
+  box-shadow: var(--glass-shadow);
   border-radius: 999px;
   padding: 11px 19px;
   display: inline-flex;
@@ -126,23 +128,23 @@ img {
     box-shadow 0.18s;
 }
 .button:hover {
-  background: #ffffff;
+  background: var(--surface);
   text-decoration: none;
 }
 .button--primary {
-  background: var(--primary);
+  background: var(--action);
   color: white;
-  border-color: var(--primary);
+  border-color: #ffffff40;
   box-shadow:
     inset 0 1px 0 #ffffff26,
-    0 3px 8px #224f791c;
+    0 3px 8px var(--action-shadow);
 }
 .button--primary:hover {
-  background: var(--primary-hover);
+  background: var(--action-hover);
 }
 .button--danger {
   color: var(--danger);
-  border-color: #ebc4c9;
+  border-color: var(--danger);
 }
 .button--small {
   min-height: 32px;
@@ -168,8 +170,8 @@ img {
   justify-content: center;
   width: 40px;
   height: 40px;
-  background: #ffffff80;
-  border: 1px solid #ffffff9c;
+  background: var(--input);
+  border: 1px solid var(--glass-border);
   border-radius: 50%;
   color: inherit;
 }
@@ -178,8 +180,8 @@ img {
 }
 .panel {
   container-type: inline-size;
-  border: 1px solid #ffffffc9;
-  background: var(--surface);
+  border: 1px solid var(--panel-edge);
+  background: var(--panel);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   overflow: hidden;
@@ -239,7 +241,7 @@ img {
 }
 .badge--success {
   color: var(--success);
-  background: #eaf6ef;
+  background: var(--success-fill);
 }
 .badge--info {
   color: var(--primary);
@@ -247,11 +249,11 @@ img {
 }
 .badge--warning {
   color: var(--warning);
-  background: #fff4df;
+  background: var(--warning-fill);
 }
 .badge--danger {
   color: var(--danger);
-  background: #fff0f1;
+  background: var(--danger-fill);
 }
 .notice {
   display: flex;
@@ -270,18 +272,18 @@ img {
 }
 .notice--danger {
   color: var(--danger);
-  background: #fff4f4;
-  border-color: #f0ccd0;
+  background: var(--danger-fill);
+  border-color: color-mix(in srgb, var(--danger) 22%, transparent);
 }
 .notice--warning {
   color: var(--warning);
-  background: #fffaef;
-  border-color: #efdfb7;
+  background: var(--warning-fill);
+  border-color: color-mix(in srgb, var(--warning) 22%, transparent);
 }
 .notice--success {
   color: var(--success);
-  background: #eff9f3;
-  border-color: #c6e8d3;
+  background: var(--success-fill);
+  border-color: color-mix(in srgb, var(--success) 22%, transparent);
 }
 .empty-state {
   padding: 48px 24px;
@@ -333,7 +335,7 @@ input::placeholder {
 }
 input:disabled,
 select:disabled {
-  background: #f3f5f8;
+  background: var(--surface-subtle);
   color: var(--muted);
 }
 .form-grid {
@@ -377,7 +379,7 @@ tbody tr:last-child td {
   border-bottom: 0;
 }
 tbody tr:hover {
-  background: #f7f9fb;
+  background: var(--surface-hover);
 }
 .table-action {
   color: var(--primary);
@@ -428,7 +430,7 @@ tbody tr:hover {
 }
 .tab--active {
   color: var(--primary);
-  background: #ffffff;
+  background: var(--surface);
   box-shadow: 0 2px 6px #1c1c1e0a;
   font-weight: 600;
 }
@@ -439,18 +441,18 @@ tbody tr:hover {
   width: min(540px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   color: var(--ink);
-  background: #fffffff2;
+  background: var(--glass-surface);
   -webkit-backdrop-filter: var(--glass-filter, var(--glass-blur));
   backdrop-filter: var(--glass-filter, var(--glass-blur));
   box-shadow:
     var(--glass-shadow),
-    0 24px 80px #202a3a30;
+    0 24px 80px #44271230;
 }
 .app-dialog--wide {
   width: min(960px, calc(100vw - 32px));
 }
 .app-dialog::backdrop {
-  background: #25253638;
+  background: #25170d42;
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
 }
@@ -458,7 +460,7 @@ tbody tr:hover {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface);
+  background: var(--glass-surface);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -496,7 +498,7 @@ tbody tr:hover {
 }
 .stat-icon {
   color: var(--muted);
-  background: #f3f6fb;
+  background: var(--surface-subtle);
   width: 42px;
   height: 42px;
   display: grid;
@@ -581,19 +583,23 @@ tbody tr:hover {
 
 @media (max-width: 767px) {
   .page-heading {
-    align-items: start;
+    align-items: center;
     gap: 12px;
     margin-bottom: 20px;
     flex-wrap: wrap;
   }
   h1 {
-    font-size: 23px;
+    font-size: clamp(25px, 7.6vw, 31px);
   }
   .panel-head,
   .panel-body,
   .filters,
   .dialog-content {
     padding: 18px;
+  }
+  .detail-list {
+    grid-template-columns: 5em minmax(0, 1fr);
+    gap: 10px;
   }
   .stats-strip {
     gap: 8px;
@@ -632,7 +638,17 @@ tbody tr:hover {
     min-height: 44px;
   }
   .app-dialog {
-    max-height: calc(100dvh - 24px);
+    margin: auto auto max(8px, env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    width: min(540px, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+    overscroll-behavior: contain;
+  }
+  .dialog-heading {
+    padding: 12px 18px;
+  }
+  .dialog-heading .icon-button {
+    width: 44px;
   }
 }
 
@@ -706,7 +722,7 @@ tbody tr:hover {
   display: grid;
   place-items: center;
   border-radius: 16px;
-  background: #efe4d6;
+  background: var(--accent-soft);
   color: var(--primary);
   width: 48px;
   height: 48px;

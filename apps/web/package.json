@@ -14,6 +14,7 @@
     "test:browser": "node tests/browser/acceptance.cjs",
     "test:integration": "node tests/browser/integration.cjs",
     "test:material": "node tests/browser/material.cjs",
+    "test:webkit": "node tests/browser/webkit.cjs",
     "test:device-console": "node tests/browser/device-console.cjs",
     "test:lock-simulator": "node tests/browser/lock-simulator.cjs"
   },

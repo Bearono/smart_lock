@@ -38,9 +38,12 @@ async function run() {
         return window.__nativeFrame(callback)
       }
     })
+    const artifacts = path.resolve(__dirname, '../../test-artifacts')
+    await fs.mkdir(artifacts, { recursive: true })
     await page.goto(base)
     const button = page.getByRole('button', { name: '登录', exact: true })
     await button.waitFor()
+    await page.locator('.auth-main .brand-mark').evaluate((icon) => icon.decode())
     await page.waitForFunction(() =>
       document
         .querySelector('[data-glass]')
@@ -56,6 +59,26 @@ async function run() {
       }))
     assert.match(optical.filter, /url\(/)
     assert.ok(optical.image.startsWith('data:image/png;'))
+    await page.waitForFunction(() => {
+      const map = document
+        .querySelector('.auth-main')
+        ?.style.getPropertyValue('--glass-filter')
+        .match(/#([^"]+)/)
+      if (!map) return false
+      const image = document.getElementById(map[1]).querySelector('feImage')
+      const sheet = document.querySelector('.auth-main')
+      return (
+        Number(image.getAttribute('width')) === sheet.offsetWidth &&
+        Number(image.getAttribute('height')) === sheet.offsetHeight
+      )
+    })
+    // Capture the default appearance before synthetic invalid submits open
+    // the browser's native validation panel or tests change the tint.
+    await page.screenshot({ path: path.join(artifacts, 'glass-login-desktop.png') })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.getByRole('button', { name: '切换到浅色' }).click()
+    await page.waitForSelector('html[data-scheme="light"]')
+    await page.emulateMedia({ colorScheme: 'light' })
     const beforeTint = await page.evaluate(() => window.__textures)
     await page.evaluate(async () => {
       for (const tint of ['38', '42', '52', '64']) {
@@ -167,13 +190,42 @@ async function run() {
     await page.waitForFunction(() =>
       document.querySelector('feImage')?.getAttribute('href')?.startsWith('data:image/png;')
     )
+    const filters = page.locator('filter[id^="smartlock-lens-"]')
     for (let index = 0; index < 3; index++) {
-      await page.goto(base + '/guest')
-      assert.equal(await page.locator('filter[id^="smartlock-lens-"]').count(), 0)
-      await page.goto(base)
+      const oldIds = await filters.evaluateAll((els) => els.map((el) => el.id))
+      await page.getByRole('link', { name: '使用访客凭证' }).click()
+      const back = page.getByRole('link', { name: '返回账户登录' })
+      await back.waitFor()
+      assert.equal(await filters.count(), await page.locator('[data-glass]').count())
+      assert.ok(
+        await filters.evaluateAll((els, ids) => els.every((el) => !ids.includes(el.id)), oldIds)
+      )
+      await back.click()
       await button.waitFor()
-      assert.equal(await page.locator('filter[id^="smartlock-lens-"]').count(), loginLenses)
+      assert.equal(await filters.count(), loginLenses)
     }
+    await page.evaluate(() => {
+      localStorage.removeItem('smartlock.material-tint')
+      dispatchEvent(new StorageEvent('storage', { key: 'smartlock.material-tint' }))
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.auth-main')
+      const id = el.style.getPropertyValue('--glass-filter').match(/#([^"]+)/)?.[1]
+      return (
+        id &&
+        Number(document.getElementById(id).querySelector('feImage').getAttribute('width')) ===
+          el.offsetWidth
+      )
+    })
+    await page.screenshot({ path: path.join(artifacts, 'glass-login-mobile.png') })
+    await page.getByRole('button', { name: '切换到深色' }).click()
+    await page.reload()
+    await page.waitForSelector('html[data-scheme="dark"] .auth-main[style*="--glass-filter"]')
+    await page.getByRole('button', { name: '切换到浅色' }).waitFor()
+    await page.screenshot({ path: path.resolve(__dirname, '../../test-artifacts/glass-night.png') })
+    await page.getByRole('button', { name: '切换到浅色' }).click()
+    await page.setViewportSize({ width: 1440, height: 960 })
     const register = page.getByRole('button', { name: '创建账户', exact: true })
     const edge = await register.boundingBox()
     await page.mouse.move(edge.x + 2, edge.y + edge.height / 2)
@@ -190,15 +242,12 @@ async function run() {
       () =>
         !document.querySelector('.form-section .button')?.style.getPropertyValue('--press-scale')
     )
-    await page.screenshot({
-      path: path.resolve(__dirname, '../../test-artifacts/glass-login-desktop.png'),
-      fullPage: true
-    })
     assert.deepEqual(errors, [])
     const report = {
       passed: true,
       checks: [
-        'live SVG backdrop lens',
+        'pixel-sized SVG backdrop lens',
+        'system and persistent manual color schemes',
         'pressed scale',
         'horizontal deformation and dynamic refraction',
         'spring overshoot and settling',

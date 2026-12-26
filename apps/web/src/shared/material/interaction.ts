@@ -2,7 +2,7 @@ import { advanceSpring, springSettled } from './spring.js'
 
 type Spring = { position: number; velocity: number; target: number }
 const controls =
-  '.button, .icon-button, .table-action, .nav-link, .management-navigation a, .account-link, .auth-links button, .auth-links a, .tab'
+  '.button, .icon-button, .table-action, .nav-link, .management-navigation a, .account-link, .auth-links button, .auth-links a, .device-filters button, .tab'
 
 export function installFeedback() {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
@@ -94,7 +94,7 @@ export function installFeedback() {
     const box = surface.getBoundingClientRect()
     surface.style.setProperty('--glass-x', `${event.clientX - box.left}px`)
     surface.style.setProperty('--glass-y', `${event.clientY - box.top}px`)
-    surface.style.setProperty('--glass-light', event.buttons ? '0.85' : '0.45')
+    surface.style.setProperty('--glass-light', event.buttons ? '1' : '0.9')
     glows.add(surface)
   }
   function clearGlows() {

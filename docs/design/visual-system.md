@@ -1,6 +1,6 @@
 # 视觉与交互
 
-住户首页优先展示本人可通行的门和人脸登记状态。管理后台优先展示待办与设备异常。暖白与石墨灰承载内容，蓝色表示主动作和选中态，绿色、琥珀色和红色分别表示正常、警告与错误。颜色、间距、圆角和材质统一由 `apps/web/src/shared/styles/tokens.css` 管理。
+住户首页优先展示本人可通行的门和人脸登记状态。管理后台优先展示待办与设备异常。页面沿用旧版的米白底（`#F5F6F2`）和深墨色正文（`#24352D`）。门序标识采用米白底、松绿门形和浅金色门把手。主按钮为深松绿（`#355E4F`），悬停时加深到 `#284A3D`。深色界面的链接、焦点和选中态改用浅松绿。配色和图形层级参考 [Apple 色彩指南](https://developer.apple.com/design/human-interface-guidelines/color/)和[应用图标指南](https://developer.apple.com/design/human-interface-guidelines/app-icons/)。状态标记沿用绿、黄、红三色，并配有文字。颜色、间距、圆角和材质统一由 `apps/web/src/shared/styles/tokens.css` 管理。
 
 ## 布局
 
@@ -9,22 +9,36 @@
 - 门锁上报状态与命令结果分别显示，未知结果保留查询入口，模拟执行明确标识。
 - 住户表在窄屏改为逐条显示，屏幕阅读器仍能读出列标题。空态说明下一步，关键操作同时支持触屏和键盘。
 
-## 材质与运动
+## 光线与材质
 
-玻璃效果用于导航、工具栏和临时控件，内容卡片保持高不透明度。`shared/material` 管理几何法线、弹簧运动、触点高光与选中项过渡；组件卸载时释放观察器、滤镜和动画。静止页面不维持动画循环，相机图像不参与折射。
+[Apple 在 WWDC26 介绍的材质变化](https://developer.apple.com/videos/play/wwdc2026/102/?id=506)包括复杂背景上的光线扩散、边缘明暗对比、可调浓度及延伸到窗口边缘的侧栏。门序使用本地渲染的网页材质，具体做法遵循 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials)和[滚动边缘设计](https://developer.apple.com/videos/play/wwdc2026/278/)。
 
-按压时控件纵向压缩、横向轻微展开，松手后由弹簧返回原位，点击区域保持稳定。SVG 背景位移随形变更新。拖动玻璃浓度滑块时复用已有贴图，切换至实色后释放折射资源。
+- 日间以暖白墙面、日照、织物和木色作为底层，夜间保留同一空间的暗部与灯光。登录和访客入口展示木门玄关。宽屏横向布局将表单放在门锁右边，窄屏和纯色模式下居中。管理和住户区域使用柔化的客厅背景，表格和通行状态使用高不透明度底色。
+- 桌面侧栏贴合窗口左侧，手机导航悬浮在底部安全区上方。内容滚动时，账户按钮和页面标题共用一块工具栏背景，避免叠加两层滤镜。
+- [折射实现](../../apps/web/src/shared/material/glass.ts)将圆角矩形的表面法线编码在红绿通道，蓝色通道控制边缘和中央扩散的过渡。滤镜在文字之前合成。位移贴图只包含程序生成的几何信息，无需读取用户页面像素或摄像头帧。
+- Chromium 使用实时 SVG 背景位移。对接受滤镜语法但无法正确显示背景位移的浏览器，工具栏改用 CSS 模糊和更实的底色。登录和访客面板单独对齐同一张本地背景图，使用前景滤镜模拟折射。背景模糊不可用时采用实色。各浏览器的合成细节会有差异。
 
-支持不足时使用毛玻璃或实色。系统减少运动、减少透明度、增强对比度及强制颜色偏好优先于视觉效果。弹窗使用原生 dialog、焦点回退与键盘操作。
+## 操作与辅助功能
+
+参考 [Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/)，按压反馈包含纵向压缩、横向展开及松手回弹。手机底栏支持横向拖动选中项，松手时根据下方链接切换页面。点击、键盘与屏幕阅读器始终使用真实链接。弹窗使用原生 dialog，关闭后将焦点交还触发控件。
+
+外观默认跟随系统。右上角可快速切换深浅色，账户资料中的「显示效果」可恢复系统外观并调节材质浓度。纯色、减少透明度、增强对比度和强制颜色会关闭背景图与滤镜。减少运动将停用回弹和动态高光。浓度改变时复用已有贴图，组件卸载时释放观察器、滤镜和动画。静止页面不维持动画循环。
 
 ## 验证
 
-`npm test` 检查弹簧稳定性、法线边界和颜色对比度；`test:browser` 检查响应式布局、文字放大和业务状态；`test:material` 检查动态效果、降级和资源释放。视觉效果不能决定认证或执行成功。
+按 [Web 客户端指南](../../apps/web/README.md)启动测试。覆盖范围如下。
 
-设计参考 [Apple Materials](https://developer.apple.com/design/human-interface-guidelines/materials)、[Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/) 与 [Apple Home](https://www.apple.com/home-app/)。项目采用独立的网页材质实现。
+| 命令 | 检查内容 |
+| --- | --- |
+| `npm test` | 两种外观下正文、按钮和状态色的对比度，极端背景上的工具栏文字，法线边缘与弹簧稳定性 |
+| `npm run test:browser` | 五种宽度、登录角色、底栏滑动、滚动工具栏与业务状态 |
+| `npm run test:material` | 实时折射、键盘与指针、减少运动、增强对比度、路由切换和空闲状态 |
+| `npm run test:webkit` | 本地图像、WebKit 模糊与前景滤镜、窗口尺寸变化和纯色模式 |
+
+浏览器截图不能证明设备已执行命令。上线前仍需在目标手机和实际 WebView 中检查键盘、安全区、滚动流畅度与强光下的文字可读性。
 
 ## 资源
 
-图标集中在 `apps/web/src/shared/ui/AppIcon.vue`，使用内联 SVG；网站图标位于 `apps/web/public/favicon.ico`。背景、材质与高光通过 CSS 和 SVG 滤镜生成，不加载远程装饰图片或字体。
+[木门玄关](../../apps/web/src/shared/styles/entryway.webp)沿用项目旧版图片，[客厅背景](../../apps/web/src/shared/styles/living-room.webp)为本项目生成的室内场景。两张图片都随 Web 构建产物分发。图标集中在 [AppIcon.vue](../../apps/web/src/shared/ui/AppIcon.vue)，[门序标识](../../apps/web/src/shared/ui/BrandMark.vue)与浏览器标签页共用[同一个本地 SVG](../../apps/web/public/favicon.svg)。页面不依赖远程装饰图片或字体。
 
 「门口实况」读取管理员预览接口，最新画面在内存中短暂保留。隔离彩排使用带标识的测试画面。设备端人脸模板、后台加密快照的存放位置及访问权限见[安全基线](../security.md)。

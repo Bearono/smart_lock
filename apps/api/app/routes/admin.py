@@ -35,13 +35,13 @@ def admin_required(fn):
 @admin_bp.route("/devices/<device_id>/name", methods=["PUT"])
 @admin_required
 def rename_device(device_id):
-    device = Device.query.filter_by(device_id=device_id).first_or_404()
+    device, enabled = Device.status_query().filter(Device.device_id == device_id).first_or_404()
     device.display_name = text_field(request.get_json() or {}, "display_name", maximum=60)
     db.session.add(
         AccessLog(action="DEVICE_RENAMED", username=get_jwt_identity(), device_id=device_id)
     )
     db.session.commit()
-    return jsonify(device.to_dict()), 200
+    return jsonify(device.to_dict(enabled=enabled, now=datetime.now())), 200
 
 
 @admin_bp.route("/security/evidence", methods=["GET"])

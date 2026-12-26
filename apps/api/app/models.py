@@ -177,23 +177,46 @@ class Device(db.Model):
     is_online = db.Column(db.Boolean, default=False)
     last_update = db.Column(db.DateTime)
 
-    def to_dict(self):
-        return {
+    @classmethod
+    def status_query(cls):
+        return db.session.query(cls, DeviceProvisioning.enabled).outerjoin(
+            DeviceProvisioning, DeviceProvisioning.device_id == cls.device_id
+        )
+
+    def connection_state(self, *, enabled, now):
+        if not enabled:
+            return "DISABLED"
+        if self.last_update is None:
+            return "NEVER_SEEN"
+        age = now - self.last_update
+        if age < timedelta(0):
+            return "CLOCK_SKEW"
+        if not self.is_online or age > timedelta(minutes=2):
+            return "OFFLINE"
+        return "ONLINE"
+
+    def to_dict(self, *, enabled, now, include_network=False):
+        connection = self.connection_state(enabled=enabled, now=now)
+        online = connection == "ONLINE"
+        # A target is not feedback. Expired measurements must not appear as current.
+        feedback = online and self.actuator_status not in ("ERROR", "UNAVAILABLE")
+        result = {
             "device_id": self.device_id,
             "display_name": self.display_name,
+            "enabled": bool(enabled),
+            "connection": connection,
+            "is_online": online,
+            "last_update": serialize_time(self.last_update),
             "status": self.status,
-            "reported_status": self.reported_status,
-            "battery": self.battery,
-            "camera_status": self.camera_status,
-            "actuator_status": self.actuator_status,
-            "execution_mode": self.execution_mode,
-            "ip_address": self.ip_address,
-            "is_online": bool(
-                self.last_update
-                and timedelta(0) <= datetime.now() - self.last_update <= timedelta(minutes=2)
-            ),
-            "last_update": serialize_time(self.last_update) if self.last_update else None,
+            "reported_status": (self.reported_status or "UNKNOWN") if feedback else "UNKNOWN",
+            "battery": self.battery if online else None,
+            "camera_status": (self.camera_status or "UNKNOWN") if online else "UNKNOWN",
+            "actuator_status": (self.actuator_status or "UNKNOWN") if online else "UNKNOWN",
+            "execution_mode": (self.execution_mode or "UNKNOWN") if online else "UNKNOWN",
         }
+        if include_network:
+            result["ip_address"] = self.ip_address if online else None
+        return result
 
 
 # 3. 访问日志表（控制记录）
@@ -214,6 +237,7 @@ class AlarmLog(db.Model):
     __table_args__ = (
         db.Index("ix_alarm_door_type_time", "device_id", "alarm_type", "timestamp"),
         db.Index("ix_alarm_status_time_id", "status", "timestamp", "id"),
+        db.Index("ix_alarm_device_time_id", "device_id", "timestamp", "id"),
     )
     id = db.Column(db.Integer, primary_key=True)
     timestamp = db.Column(db.DateTime, default=datetime.now)
@@ -221,6 +245,7 @@ class AlarmLog(db.Model):
     message = db.Column(db.String(200))
     snapshot_path = db.Column(db.String(200))
     status = db.Column(db.String(20), default="pending")  # pending, resolved, ignored
+    revision = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     handled_by = db.Column(db.String(80))
     handled_at = db.Column(db.DateTime)
 
@@ -235,8 +260,32 @@ class AlarmLog(db.Model):
             "snapshot": self.snapshot_path,
             "snapshot_path": self.snapshot_path,
             "status": self.status,
+            "revision": self.revision,
             "handled_by": self.handled_by,
             "handled_at": serialize_time(self.handled_at) if self.handled_at else None,
+        }
+
+
+class AlarmTransition(db.Model):
+    """One append-only entry per committed change, ordered independently of wall time."""
+
+    __tablename__ = "alarm_transitions"
+    alarm_id = db.Column(db.Integer, db.ForeignKey("alarm_logs.id"), primary_key=True)
+    revision = db.Column(db.Integer, primary_key=True)
+    from_status = db.Column(db.String(20), nullable=False)
+    to_status = db.Column(db.String(20), nullable=False)
+    actor = db.Column(db.String(80), nullable=False)
+    changed_at = db.Column(db.DateTime, nullable=False)
+    note = db.Column(db.String(200))
+
+    def to_dict(self):
+        return {
+            "revision": self.revision,
+            "from_status": self.from_status,
+            "to_status": self.to_status,
+            "actor": self.actor,
+            "changed_at": serialize_time(self.changed_at),
+            "note": self.note,
         }
 
 

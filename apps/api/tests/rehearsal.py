@@ -176,7 +176,7 @@ def rehearsal(dist):
         def web_client(route=""):
             if route.partition("/")[0] in ("", "resident", "admin", "guest", "dashboard"):
                 return send_from_directory(dist, "index.html")
-            if route.startswith("assets/") or route == "favicon.ico":
+            if route.startswith("assets/") or route in ("favicon.ico", "favicon.svg"):
                 return send_from_directory(dist, route)
             abort(404)
 

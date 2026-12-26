@@ -78,7 +78,7 @@ class MigrationTests(unittest.TestCase):
             expected = {
                 "door_commands": {"ix_command_device_status_created"},
                 "entry_attempts": {"ix_entry_device_time_attempt", "ix_entry_user_time_attempt"},
-                "alarm_logs": {"ix_alarm_status_time_id"},
+                "alarm_logs": {"ix_alarm_status_time_id", "ix_alarm_device_time_id"},
             }
             for table, names in expected.items():
                 for index in db.metadata.tables[table].indexes:
@@ -99,6 +99,10 @@ class MigrationTests(unittest.TestCase):
             with sqlite3.connect(path) as connection:
                 # The new security fields did not exist in the prior schema.
                 connection.executescript("""
+                    CREATE TABLE alarm_logs(id INTEGER PRIMARY KEY, timestamp DATETIME, alarm_type TEXT,
+                        message TEXT, snapshot_path TEXT, status TEXT, handled_by TEXT);
+                    INSERT INTO alarm_logs(id,alarm_type,status,handled_by)
+                        VALUES(1,'legacy','resolved','old-operator');
                     CREATE TABLE auth_sessions (id INTEGER PRIMARY KEY, request_id VARCHAR(64),
                         user_id INTEGER, nonce VARCHAR(64), status VARCHAR(20), device_verified BOOLEAN,
                         face_verified BOOLEAN, totp_verified BOOLEAN, face_user_id VARCHAR(50),
@@ -127,7 +131,11 @@ class MigrationTests(unittest.TestCase):
                         self.assertIn(
                             "device_id", {column["name"] for column in inspector.get_columns(table)}
                         )
-                    from app.models import UnlockToken
+                    from app.models import AlarmLog, AlarmTransition, UnlockToken
+
+                    alarm = db.session.get(AlarmLog, 1)
+                    self.assertEqual((alarm.revision, alarm.handled_by), (0, "old-operator"))
+                    self.assertEqual(AlarmTransition.query.count(), 0)
 
                     token = db.session.get(UnlockToken, 1)
                     self.assertIsNone(token.device_id)

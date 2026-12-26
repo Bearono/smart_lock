@@ -11,6 +11,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     "apps/api/requirements.lock",
+    "apps/lock_sim/requirements.txt",
     "apps/device/requirements.pi.txt",
     "deploy/docker/device.Dockerfile",
 )
@@ -49,7 +50,7 @@ def audit(output):
     ]
     report = {
         "observed_at": datetime.now(timezone.utc).isoformat(),
-        "scope": "Pinned backend and device Python packages; excludes OS packages, native camera stack and unpinned transitive dependencies",
+        "scope": "Pinned backend, simulator and device Python packages; excludes OS packages, native camera stack and unpinned transitive dependencies",
         "provider": "https://osv.dev",
         "results": results,
         "passed": not any(item["advisories"] for item in results),

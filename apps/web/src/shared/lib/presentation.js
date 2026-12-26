@@ -99,6 +99,8 @@ export function errorMessage(error, fallback = '暂时无法完成，请稍后�
     return reasons[error.response.data.reason] || '人脸验证未通过，请检查本次照片后重新验证'
   }
   const known = {
+    'Invalid device ID': '请核对设备编号，仅允许字母、数字、下划线和短横线。',
+    'Invalid alarm note': '备注限 200 个可打印字符。',
     'Alarm status changed': '报警已由其他管理员更新，请核对最新状态。',
     'Account status changed': '账户状态已变化，请核对最新状态。',
     'Invalid or expired pre_token':

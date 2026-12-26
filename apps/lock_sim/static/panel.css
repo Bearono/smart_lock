@@ -1,21 +1,26 @@
 :root {
   color-scheme: light;
-  --ink: #1c1c1e;
-  --muted: #62646d;
-  --line: #343d4b16;
-  --primary: #005ecb;
+  --ink: #24352d;
+  --muted: #535f57;
+  --line: #314d3b1c;
+  --surface: #fff;
+  --panel: #ffffffdf;
+  --glass: #fffdfbb5;
+  --rim: #ffffffdf;
+  --primary: #355e4f;
   --success: #356b54;
   --warning: #886014;
   --danger: #b33e3b;
   --state: #626c78;
   --state-soft: #edf0f3;
   font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   color: var(--ink);
-  background: #f5f6f8;
+  background: #f5f6f2;
 }
 
 * {
@@ -29,9 +34,9 @@ body {
   min-width: 280px;
   min-height: 100svh;
   background:
-    radial-gradient(ellipse at 90% 0%, #e5ebf6 0%, transparent 50%),
-    radial-gradient(ellipse at 0% 85%, #f4e9dd 0%, transparent 50%),
-    linear-gradient(145deg, #f5f6fa, #f6f5f2);
+    radial-gradient(ellipse at 90% 0%, #ece6d6 0%, transparent 50%),
+    radial-gradient(ellipse at 0% 85%, #e4eadf 0%, transparent 50%),
+    linear-gradient(145deg, #fffef8, #f5f6f2);
 }
 button,
 a {
@@ -54,7 +59,6 @@ p {
   margin: 0;
 }
 button svg,
-.brand-mark svg,
 .empty-icon svg {
   width: 22px;
   height: 22px;
@@ -87,16 +91,8 @@ button svg,
   white-space: nowrap;
 }
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  background: #fff9;
-  border: 1px solid #fff;
-  border-radius: 14px;
-  box-shadow:
-    inset 0 1px 1px #fff,
-    0 3px 12px #232d4205;
+  border-radius: 28%;
+  box-shadow: 0 3px 10px #142b201c;
 }
 .brand-separator {
   font-weight: 300;
@@ -106,7 +102,7 @@ button svg,
 .brand-section {
   font-size: 17px;
   font-weight: 480;
-  color: #50535c;
+  color: var(--ink);
 }
 .toolbar {
   display: flex;
@@ -116,7 +112,7 @@ button svg,
 .simulation-tag {
   display: flex;
   align-items: center;
-  color: #575c65;
+  color: var(--muted);
   font-size: 13px;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -136,13 +132,13 @@ button svg,
   gap: 8px;
   min-height: 42px;
   padding: 10px 15px;
-  border: 1px solid #ffffffe6;
-  border-radius: 16px;
-  color: #333b48;
-  background: #ffffffa8;
+  border: 1px solid var(--rim);
+  border-radius: 24px;
+  color: var(--ink);
+  background: var(--glass);
   box-shadow:
-    inset 0 1px 1px #fff,
-    0 4px 18px #293b5007;
+    inset 0 1px 1px var(--rim),
+    0 4px 18px #5a351507;
   backdrop-filter: blur(24px) saturate(150%);
   cursor: pointer;
   font-size: 13px;
@@ -155,7 +151,7 @@ button svg,
   height: 18px;
 }
 .glass-button:hover {
-  background: #ffffffdf;
+  background: var(--panel);
 }
 .glass-button:active {
   transform: scale(1.035, 0.93);
@@ -170,8 +166,8 @@ button svg,
 .door-card,
 .latest-card,
 .history-card {
-  background: #ffffffdf;
-  border: 1px solid #fff;
+  background: var(--panel);
+  border: 1px solid var(--rim);
   box-shadow:
     0 8px 30px #27273504,
     0 1px 3px #27273503;
@@ -198,7 +194,7 @@ button svg,
   flex: 0 0 auto;
   width: 70px;
   height: 70px;
-  border: 1px solid #fff;
+  border: 1px solid var(--rim);
   border-radius: 23px;
   color: var(--state);
   background: var(--state-soft);
@@ -266,8 +262,8 @@ h1 {
   font:
     16px -apple-system,
     BlinkMacSystemFont,
-    'Segoe UI',
-    'Microsoft YaHei',
+    "Segoe UI",
+    "Microsoft YaHei",
     sans-serif;
   fill: #65717d;
   letter-spacing: 0.08em;
@@ -285,41 +281,41 @@ h1 {
   transform: rotate(45deg);
   transition: transform 750ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-body[data-state='LOCKED'] {
+body[data-state="LOCKED"] {
   --state: #356b54;
   --state-soft: #edf4ef;
 }
-body[data-state='UNLOCKED'] {
-  --state: #005ecb;
-  --state-soft: #eaf2ff;
+body[data-state="UNLOCKED"] {
+  --state: #855425;
+  --state-soft: #faf0de;
 }
-body[data-state='LOCKED'] #bolt {
+body[data-state="LOCKED"] #bolt {
   transform: translateX(0);
 }
-body[data-state='LOCKED'] .bolt-dial {
+body[data-state="LOCKED"] .bolt-dial {
   transform: rotate(0);
 }
-body[data-state='UNLOCKED'] #bolt {
+body[data-state="UNLOCKED"] #bolt {
   transform: translateX(-57px);
 }
-body[data-state='UNLOCKED'] .bolt-dial {
+body[data-state="UNLOCKED"] .bolt-dial {
   transform: rotate(90deg);
 }
-body[data-state='UNLOCKED'] .shackle {
+body[data-state="UNLOCKED"] .shackle {
   transform: translateY(-2px) rotate(26deg);
 }
-body[data-state='UNKNOWN'] #bolt,
-body[data-state='UNKNOWN'] .bolt-dial {
+body[data-state="UNKNOWN"] #bolt,
+body[data-state="UNKNOWN"] .bolt-dial {
   opacity: 0.25;
 }
-body:not([data-connection='online']) {
+body:not([data-connection="online"]) {
   --state: #747b84;
   --state-soft: #eff0f2;
 }
-body:not([data-connection='online']) .lock-indicator {
+body:not([data-connection="online"]) .lock-indicator {
   fill: #a2a8ae;
 }
-body:not([data-connection='online']) .door-illustration {
+body:not([data-connection="online"]) .door-illustration {
   opacity: 0.65;
 }
 .connection-bar {
@@ -346,12 +342,12 @@ body:not([data-connection='online']) .door-illustration {
   background: #9b9faa;
   border-radius: 50%;
 }
-body[data-connection='online'] .connection-dot {
+body[data-connection="online"] .connection-dot {
   background: var(--success);
   box-shadow: 0 0 0 3px #356b540c;
 }
-body[data-connection='offline'] .connection-dot,
-body[data-connection='unauthorized'] .connection-dot {
+body[data-connection="offline"] .connection-dot,
+body[data-connection="unauthorized"] .connection-dot {
   background: var(--warning);
 }
 .received-at {
@@ -384,10 +380,10 @@ h2 {
   border-radius: 50%;
   background: #d4d8dc;
 }
-.result-indicator[data-result='executed'] {
+.result-indicator[data-result="executed"] {
   background: var(--success);
 }
-.result-indicator[data-result='failed'] {
+.result-indicator[data-result="failed"] {
   background: var(--danger);
 }
 .latest-result {
@@ -396,7 +392,7 @@ h2 {
   letter-spacing: -0.045em;
   margin: 27px 0 14px;
 }
-.latest-result[data-result='failed'] {
+.latest-result[data-result="failed"] {
   color: var(--danger);
 }
 .latest-meta {
@@ -425,8 +421,8 @@ h2 {
 }
 .command-reference code {
   font-size: 11px;
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
-  color: #747985;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  color: var(--muted);
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
@@ -444,8 +440,8 @@ h2 {
   width: 44px;
   height: 44px;
   border-radius: 15px;
-  background: #f2f4f6;
-  color: #73808e;
+  background: #f3f4ef;
+  color: #665e56;
 }
 .history-card {
   padding: 27px 28px 6px;
@@ -498,11 +494,11 @@ h2 {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.history-item[data-target='UNLOCKED'] .history-icon {
-  color: #386ba1;
-  background: #eef4fb;
+.history-item[data-target="UNLOCKED"] .history-icon {
+  color: #855425;
+  background: #faf0de;
 }
-.history-item[data-result='failed'] .history-icon {
+.history-item[data-result="failed"] .history-icon {
   color: var(--danger);
   background: #faf0ef;
 }
@@ -517,8 +513,8 @@ h2 {
 }
 .history-identity {
   font-size: 10px;
-  color: #747985;
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  color: var(--muted);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   display: block;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -533,7 +529,7 @@ h2 {
   font-size: 12px;
   color: var(--muted);
 }
-.history-item[data-result='failed'] .history-result {
+.history-item[data-result="failed"] .history-result {
   color: var(--danger);
 }
 .history-time {
@@ -541,7 +537,7 @@ h2 {
   margin-top: 5px;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
-  color: #747985;
+  color: var(--muted);
 }
 .empty-history {
   padding: 48px 0 57px;
@@ -560,9 +556,9 @@ h2 {
 }
 .authorization-content {
   padding: 24px;
-  border: 1px solid #fff;
+  border: 1px solid var(--rim);
   border-radius: 20px;
-  background: #fffffff2;
+  background: var(--panel);
   box-shadow: 0 10px 35px #283c5110;
 }
 .authorization-content h2 {
@@ -575,9 +571,9 @@ h2 {
 }
 .authorization-content code {
   display: block;
-  color: #45576a;
-  background: #f2f5f7;
-  border: 1px solid #e5eaf0;
+  color: #523823;
+  background: #f3f4ef;
+  border: 1px solid #ece0d5;
   padding: 12px;
   border-radius: 9px;
   font:
@@ -606,9 +602,9 @@ h2 {
 :fullscreen .door-illustration {
   max-height: min(62vh, 700px);
 }
-body[data-initialized='false'] #bolt,
-body[data-initialized='false'] .bolt-dial,
-body[data-initialized='false'] .shackle {
+body[data-initialized="false"] #bolt,
+body[data-initialized="false"] .bolt-dial,
+body[data-initialized="false"] .shackle {
   transition: none;
 }
 
@@ -758,10 +754,6 @@ body[data-initialized='false'] .shackle {
     height: 32px;
     border-radius: 11px;
   }
-  .brand-mark svg {
-    width: 19px;
-    height: 19px;
-  }
   .brand-separator,
   .brand-section {
     display: none;
@@ -852,26 +844,48 @@ body[data-initialized='false'] .shackle {
     scroll-behavior: auto !important;
   }
 }
-@media (prefers-reduced-transparency: reduce) {
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --primary: #b6d5c3;
+    --ink: #f9faf6;
+    --muted: #c5cdc6;
+    --surface: #242824;
+    --panel: #242824ee;
+    --glass: #353e36b8;
+    --line: #e1ebde24;
+    --rim: #fff2e130;
+    background: #171916;
+  }
+  body {
+    background: linear-gradient(145deg, #171916, #28322b);
+  }
+  .authorization-help {
+    background: #17191578;
+  }
+}
+@media (prefers-reduced-transparency: reduce),
+  (prefers-contrast: more),
+  (forced-colors: active) {
   .glass-button,
   .brand-mark,
   .door-card,
   .latest-card,
   .history-card,
   .authorization-help {
-    background: #fff;
+    background: var(--surface);
     backdrop-filter: none;
   }
 }
 @media (prefers-contrast: more) {
   :root {
-    --muted: #333b48;
+    --muted: var(--ink);
     --line: #6d7784;
   }
   .history-time,
   .history-identity,
   .command-reference code {
-    color: #454c56;
+    color: var(--ink);
   }
   .door-card,
   .latest-card,

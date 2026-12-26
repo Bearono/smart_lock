@@ -35,6 +35,7 @@ API 的快照和登录二维码已改用 OpenCV，无需安装 Pillow。快照�
 | ------------ | ------------------------------------------------------------ | ---------------------------------------------------------- |
 | 仓库约束     | `python manage.py check`                                     | 组件、依赖边界、链接和产物隔离                             |
 | 容器配置     | `python manage.py check-compose` | 解析 9 种组合，检查挂载、网络、数据卷和镜像构建路径，无需启动容器 |
+| 隔离容器验收 | `python manage.py verify-docker` | 四个镜像、设备离线测试、临时 HTTPS 服务和 ARM64 模拟锁，见[隔离验收](design/industrial-readiness.md) |
 | 通用软件验收 | `python manage.py verify`                                    | 仓库约束、Python 静态检查与格式、协议 wheel、API 回归、Web 单测与构建检查 |
 | 浏览器       | Web `test:browser`、`test:integration`、`test:material`、`test:device-console`、`test:lock-simulator`      | 布局、状态流转与真实 HTTP 集成                             |
 | Android      | `python manage.py android-test --jdk <JDK>`、`android-build` | 主应用 JVM 回归与 APK 构建，均启用 `-Xlint:all -Werror`                                 |

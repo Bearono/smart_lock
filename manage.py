@@ -12,6 +12,7 @@ SCRIPTS = {
     "check": "tools/check_repository.py",
     "check-compose": "tools/check_compose.py",
     "verify": "tools/verify.py",
+    "verify-docker": "tools/verify_docker.py",
     "stack": "deploy/stack.py",
     "rehearse": "apps/api/tests/rehearsal.py",
     "android-build": "apps/android/build_sdk.py",

@@ -14,7 +14,7 @@ const door = {
   execution_mode: 'SIMULATED',
   enabled: true,
   is_online: true,
-  last_update: '2026-11-10T12:00:00Z'
+  last_update: new Date().toISOString()
 }
 const entry = {
   device_id: door.device_id,
@@ -32,6 +32,7 @@ async function fixture(page, role) {
     enrolled: false,
     granted: true,
     online: true,
+    fleet: false,
     lockedBinding: false,
     stage: 'waiting',
     preview: true,
@@ -108,7 +109,45 @@ async function fixture(page, role) {
         per_page: 20
       })
     if (p === '/api/device/status')
-      return reply(state.empty ? [] : [{ ...door, is_online: state.online }])
+      return reply(
+        state.empty
+          ? []
+          : state.fleet
+            ? [
+                { ...door, battery: 88 },
+                {
+                  ...door,
+                  device_id: 'qa_east',
+                  display_name: '东侧入口',
+                  camera_status: 'OFFLINE',
+                  execution_mode: 'PHYSICAL'
+                },
+                {
+                  ...door,
+                  device_id: 'qa_back',
+                  display_name: '后门',
+                  is_online: false,
+                  last_update: new Date(Date.now() - 300000).toISOString()
+                },
+                {
+                  ...door,
+                  device_id: 'qa_west',
+                  display_name: '西侧入口',
+                  actuator_status: 'ERROR',
+                  execution_mode: 'PHYSICAL'
+                },
+                {
+                  ...door,
+                  device_id: 'qa_garage',
+                  display_name: '车库连廊',
+                  is_online: false,
+                  connection: 'NEVER_SEEN',
+                  last_update: null
+                },
+                { ...door, device_id: 'qa_storage', display_name: '储藏间', enabled: false }
+              ]
+            : [{ ...door, is_online: state.online }]
+      )
     if (p === '/api/admin/enrollments')
       return reply({
         items: state.empty
@@ -248,6 +287,13 @@ async function run() {
         page = await context.newPage()
       const state = await fixture(page, role)
       await login(page, role)
+      await page.locator('.app-layout').waitFor()
+      assert.match(
+        await page
+          .locator('.home-backdrop')
+          .evaluate((el) => getComputedStyle(el, '::before').backgroundImage),
+        /living-room/
+      )
       await page.goto(base)
       await page.waitForURL('**/' + (role === 'admin' ? 'admin' : 'resident'))
       const routes =
@@ -297,7 +343,14 @@ async function run() {
         await page.getByText('设备离线', { exact: true }).waitFor()
         assert.equal(await page.getByText('未知', { exact: true }).count(), 3)
         assert.equal(await page.getByText('已锁', { exact: true }).count(), 0)
+        await page.getByRole('button', { name: /需关注 1/ }).click()
+        await page.getByText('设备离线', { exact: true }).waitFor()
+        await page.getByRole('button', { name: /在线 0/ }).click()
+        await page.getByText('未找到匹配的设备').waitFor()
+        await page.getByRole('button', { name: '清除筛选' }).click()
         state.online = true
+        await page.getByRole('button', { name: '刷新', exact: true }).click()
+        await page.getByText('设备在线', { exact: true }).waitFor()
         await page.getByRole('button', { name: '最近通行' }).click()
         await page.getByRole('dialog').getByText('模拟锁已解锁').waitFor()
         await page.goto(base + '/admin/demo')
@@ -318,6 +371,8 @@ async function run() {
       for (const width of [320, 390, 768, 1280, 1440]) {
         for (const route of routes) {
           await view(page, route, width)
+          if (route === '/admin/devices')
+            await page.getByText('设备在线', { exact: true }).waitFor()
           if (route === '/admin/residents')
             assert.equal(await page.getByRole('columnheader').count(), 4)
           if (route === '/admin/demo') {
@@ -340,6 +395,55 @@ async function run() {
               fullPage: true
             })
         }
+      }
+      if (role === 'admin') {
+        state.fleet = true
+        await view(page, '/admin/devices', 1440)
+        await page.getByRole('button', { name: /需关注 4/ }).waitFor()
+        await page
+          .getByRole('paragraph')
+          .filter({ hasText: /^相机离线$/ })
+          .waitFor()
+        await page
+          .getByRole('paragraph')
+          .filter({ hasText: /^执行器异常$/ })
+          .waitFor()
+        await page.screenshot({ path: path.join(artifacts, 'device-fleet.png') })
+        await page.getByRole('button', { name: /需关注 4/ }).click()
+        assert.equal(await page.locator('.device-card').count(), 4)
+        await page.getByRole('searchbox').fill('车库')
+        await page.getByText('等待首次上报').waitFor()
+        assert.equal(await page.locator('.device-card').count(), 1)
+        await page.getByRole('searchbox').fill('')
+        await page.setViewportSize({ width: 390, height: 800 })
+        await page.locator('.home-navigation[data-glass]').waitFor()
+        assert.equal(await page.locator('.home-sidebar[data-glass]').count(), 0)
+        await page.evaluate(() => window.scrollTo(0, 304))
+        await page.locator('[data-scrolled] .home-header[data-glass]').waitFor()
+        assert.equal(await page.locator('.topbar-actions[data-glass]').count(), 0)
+        await page.getByRole('button', { name: '切换到深色' }).click()
+        await page.locator('html[data-scheme="dark"]').waitFor()
+        await page.screenshot({ path: path.join(artifacts, 'device-fleet-night.png') })
+        const dock = page.getByRole('navigation', { name: '主要导航' })
+        const position = async (name) => {
+          const box = await dock.getByRole('link', { name, exact: true }).boundingBox()
+          return [box.x + box.width / 2, box.y + box.height / 2]
+        }
+        const origin = await position('设备')
+        const destination = await position('工作台')
+        await page.mouse.move(...origin)
+        await page.mouse.down()
+        await page.mouse.move(...destination, { steps: 8 })
+        await page.locator('.home-navigation[data-dragging]').waitFor()
+        await page.mouse.up()
+        await page.waitForURL('**/admin')
+        await page.locator('.topbar-actions[data-glass]').waitFor()
+        await page.getByRole('button', { name: '切换到浅色' }).click()
+        await page.setViewportSize({ width: 1280, height: 800 })
+        await page.locator('.home-sidebar[data-glass]').waitFor()
+        assert.equal(await page.locator('.home-navigation[data-glass]').count(), 0)
+        await page.locator('.overview-grid a[href*="/admin/demo?device="]').first().click()
+        await page.waitForURL('**/admin/demo?device=*')
       }
       state.empty = true
       await view(page, routes[0], 320)

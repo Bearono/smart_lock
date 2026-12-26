@@ -35,8 +35,10 @@ test('lens normals are neutral centrally, mirrored at the rim, bounded in memory
       const center = (Math.floor(field.height / 2) * field.width + Math.floor(field.width / 2)) * 4
       assert.equal(field.pixels[center], 128)
       assert.equal(field.pixels[center + 1], 128)
+      assert.equal(field.pixels[center + 2], 0)
       const left = Math.floor(field.height / 2) * field.width * 4
       const right = left + (field.width - 1) * 4
+      assert.ok(field.pixels[left + 2] > 150)
       assert.ok(field.pixels[left] < 128 && field.pixels[right] > 128)
       assert.ok(Math.abs(field.pixels[left] + field.pixels[right] - 256) <= 1)
     }
