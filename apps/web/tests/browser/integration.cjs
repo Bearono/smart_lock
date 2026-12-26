@@ -14,6 +14,8 @@ async function capture(page, name) {
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({
     path: path.join(artifacts, `${name}.png`),
+    // Capture the settled dialog even when the response beats the opening animation.
+    animations: 'disabled',
     fullPage: !(await page.getByRole('dialog').count()),
     mask: [page.locator('.auth-qr, .secret-code, input[type="password"], #login-totp, #guest-code')]
   })
@@ -75,11 +77,36 @@ async function run() {
   await page.reload()
   await page.getByRole('heading', { name: '工作台', exact: true }).waitFor()
   await page.locator('a[href="/admin/alerts"] strong', { hasText: /^21$/ }).waitFor()
+  await page.goto(base + '/admin/evidence')
+  const metrics = page.getByRole('region', { name: '运行概况' })
+  await metrics.getByText('21 条待处理，21 条未签收').waitFor()
+  await metrics.getByText('过去 5 分钟暂无回执').waitFor()
+  await capture(page, 'operations-overview')
+  await page.route(
+    '**/api/admin/security/evidence',
+    (route) => route.fulfill({ status: 503, json: {} }),
+    { times: 1 }
+  )
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await metrics.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await metrics.waitFor()
   await page.goto(base + '/admin/devices')
   await page.getByRole('searchbox', { name: '搜索设备' }).fill('QA_FRONT')
   await page.getByRole('link', { name: '报警', exact: true }).click()
   await page.waitForURL('**/admin/alerts?device_id=qa_front')
   assert.equal(await page.getByLabel('设备编号').inputValue(), 'qa_front')
+  await page.getByText('共 21 条 · 第 1 / 2 页').waitFor()
+  await page.route('**/api/alarms?*', (route) => route.fulfill({ status: 503, json: {} }), {
+    times: 1
+  })
+  await page.getByRole('button', { name: '刷新报警' }).click()
+  await page.getByText(/以下为上次获取的记录/).waitFor()
+  const review = page.getByRole('button', { name: '查看与处理' }).first()
+  assert.ok(await review.isDisabled())
+  await page.getByRole('button', { name: '刷新报警' }).click()
+  await page.getByText(/以下为上次获取的记录/).waitFor({ state: 'hidden' })
+  assert.ok(await review.isEnabled())
   const delivery = page.getByLabel('邮件投递', { exact: true })
   await delivery.selectOption('failed')
   await page.getByText('暂无匹配报警').waitFor()
@@ -95,6 +122,27 @@ async function run() {
     Promise.all(el.getAnimations().map((animation) => animation.finished))
   )
   await dialog.getByText('暂无状态变更记录').waitFor()
+  const acknowledgement = page.getByLabel('签收情况', { exact: true })
+  await dialog.getByLabel('处理备注（选填）').fill('已接到现场核查请求')
+  await dialog.getByRole('button', { name: '签收报警', exact: true }).click()
+  await page.getByText('已签收 · 待处理', { exact: true }).waitFor()
+  await page.getByText('共 21 条 · 第 2 / 2 页').waitFor()
+  await acknowledgement.selectOption('false')
+  await page.locator('tbody tr').nth(19).waitFor()
+  assert.equal(await page.getByText('验收报警 1', { exact: true }).count(), 0)
+  await acknowledgement.selectOption('true')
+  await page.getByText('验收报警 1', { exact: true }).waitFor()
+  assert.equal(await page.locator('tbody tr').count(), 1)
+  await page.getByRole('button', { name: '查看与处理' }).click()
+  await dialog.getByText('已接到现场核查请求').waitFor()
+  assert.equal(await dialog.getByRole('button', { name: '签收报警' }).count(), 0)
+  await dialog.getByText('尚未处理', { exact: true }).waitFor()
+  await capture(page, 'alarm-acknowledgement')
+  await dialog.getByRole('button', { name: '关闭' }).click()
+  await acknowledgement.selectOption('')
+  await page.getByText('共 21 条 · 第 1 / 2 页').waitFor()
+  await page.getByRole('button', { name: '下一页' }).click()
+  await page.getByRole('button', { name: '查看与处理' }).click()
   await dialog.getByLabel('处理备注（选填）').fill('已复核模拟设备记录')
   const [resolution] = await Promise.all([
     page.waitForResponse(
@@ -103,8 +151,8 @@ async function run() {
     dialog.getByRole('button', { name: '标记已解决' }).click()
   ])
   assert.equal(resolution.status(), 200)
-  assert.equal(resolution.request().postDataJSON().expected_revision, 0)
-  assert.equal((await resolution.json()).revision, 1)
+  assert.equal(resolution.request().postDataJSON().expected_revision, 1)
+  assert.equal((await resolution.json()).revision, 2)
   await page.locator('tbody tr').nth(19).waitFor()
   assert.equal(await page.getByRole('button', { name: '下一页' }).count(), 0)
   await page.getByLabel('处理状态').selectOption('resolved')
@@ -113,9 +161,6 @@ async function run() {
   await page.getByRole('button', { name: '查看与处理' }).click()
   await dialog.getByText('已复核模拟设备记录', { exact: true }).waitFor()
   await dialog.getByText('待处理 → 已解决').waitFor()
-  await dialog.evaluate((el) =>
-    Promise.all(el.getAnimations().map((animation) => animation.finished))
-  )
   await capture(page, 'alarm-history')
   const other = await adminContext.newPage()
   other.on('pageerror', (error) => errors.push(error.message))
@@ -125,9 +170,6 @@ async function run() {
   await other.getByRole('button', { name: '查看与处理' }).click()
   const mobile = other.getByRole('dialog', { name: '报警详情' })
   await mobile.getByText('已复核模拟设备记录').waitFor()
-  await mobile.evaluate((el) =>
-    Promise.all(el.getAnimations().map((animation) => animation.finished))
-  )
   await capture(other, 'alarm-history-mobile')
   await dialog.getByRole('button', { name: '重新待处理' }).click()
   await page.getByText('暂无匹配报警').waitFor()
@@ -139,6 +181,9 @@ async function run() {
   await page.getByRole('button', { name: '下一页' }).click()
   await page.getByRole('button', { name: '查看与处理' }).click()
   await dialog.getByText('已解决 → 待处理').waitFor()
+  await dialog.getByText('未签收', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: '签收报警' }).waitFor()
+  await dialog.getByText('已接到现场核查请求').waitFor()
   await dialog.getByText('已复核模拟设备记录').waitFor()
   await dialog.getByRole('button', { name: '关闭' }).click()
   await page.getByLabel('设备编号').fill('qa_back')
@@ -199,7 +244,7 @@ async function run() {
   assert.equal(await page.locator('.command-status').count(), 0)
   assert.deepEqual(errors, [])
   console.log(
-    'Real backend integration passed: admin MFA, alarm pagination and resolution, resident login, role isolation, enrollment request, withdrawal, decline and resubmission, access revocation and unnamed guest lifecycle.'
+    'Real backend integration passed: admin MFA, alarm pagination, acknowledgement, resolution and reopening, resident login, role isolation, enrollment request, withdrawal, decline and resubmission, access revocation and unnamed guest lifecycle.'
   )
   await browser.close()
 }

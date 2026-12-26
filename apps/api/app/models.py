@@ -89,6 +89,8 @@ class SecureMessageReceipt(db.Model):
 class DoorCommand(db.Model):
     __tablename__ = "door_commands"
     __table_args__ = (
+        db.Index("ix_command_status_expires", "status", "expires_at"),
+        db.Index("ix_command_receipt_time", "acknowledged_at"),
         db.Index("ix_command_device_status_created", "device_id", "status", "created_at"),
     )
     id = db.Column(db.String(32), primary_key=True)
@@ -109,6 +111,7 @@ class DoorCommand(db.Model):
 
 class AlarmDelivery(db.Model):
     __tablename__ = "alarm_deliveries"
+    __table_args__ = (db.Index("ix_delivery_status_next", "status", "next_attempt_at"),)
     alarm_id = db.Column(db.Integer, db.ForeignKey("alarm_logs.id"), primary_key=True)
     status = db.Column(db.String(20), nullable=False, default="pending")
     attempts = db.Column(db.Integer, nullable=False, default=0)
@@ -246,6 +249,8 @@ class AlarmLog(db.Model):
     snapshot_path = db.Column(db.String(200))
     status = db.Column(db.String(20), default="pending")  # pending, resolved, ignored
     revision = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    acknowledged_by = db.Column(db.String(80))
+    acknowledged_at = db.Column(db.DateTime)
     handled_by = db.Column(db.String(80))
     handled_at = db.Column(db.DateTime)
 
@@ -261,6 +266,8 @@ class AlarmLog(db.Model):
             "snapshot_path": self.snapshot_path,
             "status": self.status,
             "revision": self.revision,
+            "acknowledged_by": self.acknowledged_by,
+            "acknowledged_at": serialize_time(self.acknowledged_at),
             "handled_by": self.handled_by,
             "handled_at": serialize_time(self.handled_at) if self.handled_at else None,
         }
@@ -272,6 +279,7 @@ class AlarmTransition(db.Model):
     __tablename__ = "alarm_transitions"
     alarm_id = db.Column(db.Integer, db.ForeignKey("alarm_logs.id"), primary_key=True)
     revision = db.Column(db.Integer, primary_key=True)
+    event = db.Column(db.String(20), nullable=False, server_default="status")
     from_status = db.Column(db.String(20), nullable=False)
     to_status = db.Column(db.String(20), nullable=False)
     actor = db.Column(db.String(80), nullable=False)
@@ -281,6 +289,7 @@ class AlarmTransition(db.Model):
     def to_dict(self):
         return {
             "revision": self.revision,
+            "event": self.event,
             "from_status": self.from_status,
             "to_status": self.to_status,
             "actor": self.actor,

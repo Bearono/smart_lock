@@ -140,3 +140,26 @@ test('a stale session lookup cannot clear a newer login', async () => {
   assert.equal(await pending, false)
   assert.equal(account.loaded, false)
 })
+
+test('live observations expire independently of stalled requests and cannot revive after cancellation', async () => {
+  const { readingLifetime, liveReading } = await import(
+    '../src/features/administration/liveReading.ts'
+  )
+  assert.equal(readingLifetime('5000', 110), 2890)
+  assert.equal(readingLifetime('320', 120), 200)
+  assert.equal(readingLifetime(undefined, 0), 3000)
+  for (const ttl of [0, 'invalid', -1, Infinity, 100]) assert.equal(readingLifetime(ttl, 100), 0)
+  const controller = new AbortController()
+  let expired = 0
+  const reading = liveReading(controller.signal, () => expired++)
+  assert.equal(reading.accept('1', 4000, performance.now()), true)
+  reading.expire()
+  assert.equal(reading.accept('1', 4000, performance.now()), false)
+  assert.equal(reading.accept('2', 200, performance.now() - 800), false)
+  assert.equal(expired, 2)
+  assert.equal(reading.accept('3', 4000, performance.now()), true)
+  controller.abort()
+  assert.equal(reading.accept('4', 4000, performance.now()), false)
+  reading.expire()
+  assert.equal(expired, 2)
+})

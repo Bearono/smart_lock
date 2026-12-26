@@ -267,7 +267,7 @@ class HTTPDeliveryTests(unittest.TestCase):
 
     def test_live_demo_requires_admin_and_fresh_signed_device_reads(self):
         path = "/api/admin/devices/http_door"
-        self.frame_at = time.time()
+        self.frame_at = time.time() - 1
         self.assertEqual(http("POST", self.device_url + "/entry/preview", json={}).status_code, 401)
         self.assertEqual(
             self.api("GET", path + "/preview", headers=self.user_headers).status_code, 403
@@ -275,8 +275,10 @@ class HTTPDeliveryTests(unittest.TestCase):
         preview = self.api("GET", path + "/preview", headers=self.admin_headers)
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertEqual(preview.headers["Cache-Control"], "no-store")
+        self.assertTrue(0 < int(preview.headers["X-Observation-TTL-Ms"]) <= 4000)
         observation = self.api("GET", path + "/demo", headers=self.admin_headers)
         self.assertEqual(observation.json()["reported_status"], "LOCKED")
+        self.assertTrue(0 < int(observation.headers["X-Observation-TTL-Ms"]) <= 10000)
         self.frame_at -= 60
         self.assertEqual(
             self.api("GET", path + "/preview", headers=self.admin_headers).status_code, 503

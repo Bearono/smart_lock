@@ -36,6 +36,7 @@ export interface Activity {
 }
 export type AlarmStatus = 'pending' | 'resolved' | 'ignored'
 export interface AlarmTransition {
+  event: 'status' | 'acknowledge'
   revision: number
   from_status: AlarmStatus
   to_status: AlarmStatus
@@ -55,12 +56,41 @@ export interface Alarm {
   type: string
   status: AlarmStatus
   message: string
+  acknowledged_by: string | null
+  acknowledged_at: string | null
   handled_by: string | null
   handled_at: string | null
   email_status: string
+  email_attempts: number | null
+  email_max_attempts: number | null
+  email_retry_at: string | null
   snapshot?: string | null
 }
+export interface Operations {
+  observation_timestamp_seconds: number
+  devices_online: number
+  devices_offline: number
+  devices_disabled: number
+  devices_never_seen: number
+  devices_clock_skew: number
+  alarms_pending: number
+  alarms_unacknowledged: number
+  oldest_pending_alarm_age_seconds: number
+  mail_ready: number
+  mail_delayed: number
+  mail_sending: number
+  mail_abandoned: number
+  mail_failed: number
+  commands_pending: number
+  commands_overdue: number
+  receipts_5m: number
+  receipt_errors_5m: number
+  max_receipt_delay_5m_seconds: number
+  media_assets: number
+}
+
 export interface Evidence {
+  operations?: Operations
   verification_status:
     | 'passed'
     | 'failed'

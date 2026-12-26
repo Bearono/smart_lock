@@ -29,10 +29,13 @@ onMounted(more)
     </InlineNotice>
     <ol v-if="rows.length" class="alarm-timeline">
       <li v-for="item in rows" :key="item.revision">
-        <strong>{{ alarmStatuses[item.from_status] }} → {{ alarmStatuses[item.to_status] }}</strong>
+        <strong v-if="item.event === 'acknowledge'">签收报警</strong>
+        <strong v-else>
+          {{ alarmStatuses[item.from_status] }} → {{ alarmStatuses[item.to_status] }}
+        </strong>
         <p class="subtext">
-          {{ item.actor }} ·
-          <time>{{ serverTime(item.changed_at) }}</time>
+          {{ item.actor }}
+          <time :datetime="item.changed_at">{{ serverTime(item.changed_at) }}</time>
         </p>
         <p v-if="item.note">{{ item.note }}</p>
       </li>

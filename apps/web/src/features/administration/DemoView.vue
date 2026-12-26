@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { liveReading } from './liveReading'
 import { useRoute } from 'vue-router'
 import { device } from '../../shared/api'
 import type { Device } from '../../shared/api/contracts'
@@ -73,8 +74,15 @@ watch([selected, visible], ([id, active], _, cleanup) => {
   const controller = new AbortController(),
     signal = controller.signal
   const timers = new Set<ReturnType<typeof setTimeout>>()
-  let sequence = '',
-    lastNew = performance.now()
+  let sequence = ''
+  const camera = liveReading(signal, () => {
+    clearFrame()
+    previewError.value = '实时画面已中断'
+  })
+  const bolt = liveReading(signal, () => {
+    state.value = null
+    stateError.value = '设备反馈已中断'
+  })
   function repeat(task: () => Promise<void>, interval: number) {
     async function tick() {
       await task()
@@ -89,49 +97,56 @@ watch([selected, visible], ([id, active], _, cleanup) => {
     void tick()
   }
   repeat(async () => {
+    const started = performance.now()
+    let candidate = ''
     try {
       const res = await portal.preview(id, signal)
       if (signal.aborted) return
       const next = String(res.headers['x-frame-sequence'] ?? '')
       const timestamp = Number(res.headers['x-captured-at'])
       if (
-        !next ||
+        !/^\d+$/.test(next) ||
         !Number.isFinite(timestamp) ||
         timestamp <= 0 ||
         !(res.data instanceof Blob) ||
-        !res.data.type.startsWith('image/jpeg')
+        res.data.type.split(';')[0] !== 'image/jpeg'
       )
         throw new Error('Invalid frame')
-      if (next === sequence && performance.now() - lastNew > 3000) throw new Error('Stale frame')
-      if (next === sequence && frame.value) return
-      if (next !== sequence) {
-        sequence = next
-        lastNew = performance.now()
-      }
-      const prev = frame.value
-      frame.value = URL.createObjectURL(res.data)
-      if (prev) URL.revokeObjectURL(prev)
-      frameTime.value = new Date(timestamp * 1000).toISOString()
+      if (next === sequence) return
+      const captured = new Date(timestamp * 1000).toISOString()
+      candidate = URL.createObjectURL(res.data)
+      const image = new Image()
+      image.src = candidate
+      await image.decode()
+      if (!camera.accept(next, res.headers['x-observation-ttl-ms'], started)) return
+      sequence = next
+      clearFrame()
+      frame.value = candidate
+      candidate = ''
+      frameTime.value = captured
       previewError.value = ''
     } catch {
-      if (!signal.aborted) {
-        clearFrame()
-        previewError.value = '实时画面已中断'
-      }
+      camera.expire()
+    } finally {
+      if (candidate) URL.revokeObjectURL(candidate)
     }
   }, 500)
   repeat(async () => {
+    const started = performance.now()
     try {
-      const res = await portal.demo(id, signal)
-      if (!signal.aborted) {
-        state.value = res.data
+      const { data, headers } = await portal.demo(id, signal)
+      if (
+        data.device_id !== id ||
+        !['LOCKED', 'UNLOCKED', 'UNKNOWN'].includes(data.reported_status) ||
+        !Number.isFinite(Date.parse(data.observed_at))
+      )
+        throw new Error('Invalid observation')
+      if (bolt.accept(data.observed_at, headers['x-observation-ttl-ms'], started)) {
+        state.value = data
         stateError.value = ''
       }
     } catch {
-      if (!signal.aborted) {
-        state.value = null
-        stateError.value = '设备反馈已中断'
-      }
+      bolt.expire()
     }
   }, 900)
   repeat(async () => {

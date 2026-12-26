@@ -17,7 +17,7 @@ const summary = useResource(
       admin.listUsers('pending'),
       device.getStatus(),
       portal.enrollments(),
-      alarm.list('pending', 1)
+      alarm.list({ status: 'pending', limit: 1 })
     ])
     return {
       data: {

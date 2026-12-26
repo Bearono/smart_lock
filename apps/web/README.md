@@ -29,7 +29,7 @@ npm run serve
 ## 状态显示
 
 - 设备页每五秒更新，工作台每三十秒更新。离开前台时暂停，返回后重新取数。「在线」统计心跳有效的设备，「需关注」包含未上报、离线、时间异常和部件故障，两个筛选可以重叠。
-- 从设备卡片进入「报警」可查看当前门的异常，支持按处理状态和邮件投递状态组合筛选。处理时可选填备注，标记解决、忽略和重开均留下记录。遇到版本冲突时，页面刷新列表并提示核对。
+- 从设备卡片进入「报警」可查看当前门的异常，支持按处理状态、签收情况和邮件投递状态组合筛选。首屏每 30 秒更新，翻页或查看详情时暂停定时刷新。签收后仍需处理，签收、解决、忽略和重开均保留操作人、时间和可选备注。遇到版本冲突时，页面刷新列表并提示核对。
 - 住户的设备授权和人脸登记分别展示。本人记录以服务端返回的用户归属为准。
 - 演示页分别读取摄像头最新帧、设备实际锁舌状态和通行事件。断流清除画面并保留最后采集时间，失去反馈时显示未知。切换设备、隐藏或离开页面会停止当前轮询并释放图像。
 - 访客每次兑换预留一个通行名额。在同一页面遇到限流或断网时，保留原兑换编号，恢复后可继续本次通行或查询已有命令，不会重复占用名额。
@@ -44,7 +44,14 @@ npm run format:check
 npm run build
 ```
 
-先启动前端，再执行隔离浏览器检查。Windows 可设置 `$env:BROWSER_CHANNEL = 'msedge'` 选用本机 Edge。`FRONTEND_URL` 默认为 `http://127.0.0.1:5173`，截图保存在未纳入版本控制的 `test-artifacts/`。
+推荐按[开发指南](../../docs/development.md)装好 Python、共享协议和 Web 依赖后，从仓库根目录执行以下命令。验收脚本在两个随机回环端口运行临时 API 和生产构建，自动运行下列六组测试并清理临时目录。已有 `dist` 和实际数据库不会被覆盖。Linux CI 按 [Playwright 的安装说明](https://playwright.dev/docs/ci)附加 `--with-deps`。
+
+```sh
+npm --prefix apps/web exec -- playwright install chromium webkit
+python manage.py verify-browser
+```
+
+单独调试时可回到 `apps/web`，先启动前端，再执行对应的隔离浏览器检查。Windows 可设置 `$env:BROWSER_CHANNEL = 'msedge'` 选用本机 Edge。`FRONTEND_URL` 默认为 `http://127.0.0.1:5173`，截图保存在未纳入版本控制的 `test-artifacts/`。
 
 ```sh
 npx playwright install chromium

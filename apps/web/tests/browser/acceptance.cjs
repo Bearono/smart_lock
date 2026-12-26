@@ -36,6 +36,8 @@ async function fixture(page, role) {
     lockedBinding: false,
     stage: 'waiting',
     preview: true,
+    corruptFrame: false,
+    freeze: false,
     state: true,
     empty: false,
     post: [],
@@ -55,6 +57,7 @@ async function fixture(page, role) {
     return c.toDataURL('image/jpeg').split(',')[1]
   })
   let seq = 0
+  let observed = ''
   await page.route('**/api/**', async (r) => {
     const req = r.request(),
       p = new URL(req.url()).pathname
@@ -208,20 +211,25 @@ async function fixture(page, role) {
     }
     if (p === '/api/alarms' || p === '/api/mfa/guest/list') return reply([])
     if (p === '/api/lock/history') return reply({ data: [], total: 0 })
-    if (p.endsWith('/demo'))
+    if (state.hold && (p.endsWith('/preview') || p.endsWith('/demo'))) await state.hold
+    if (p.endsWith('/demo')) {
+      if (!state.freeze) observed = new Date().toISOString()
       return state.state
-        ? reply({ ...door, stage: state.stage, observed_at: new Date().toISOString() })
+        ? reply({ ...door, stage: state.stage, observed_at: observed })
         : reply({}, 503)
+    }
     if (p.endsWith('/preview'))
       return state.preview
         ? r.fulfill({
             status: 200,
             contentType: 'image/jpeg',
             headers: {
-              'x-frame-sequence': String(++seq),
+              'x-frame-sequence': String(state.freeze ? seq : ++seq),
               'x-captured-at': String(Date.now() / 1000)
             },
-            body: Buffer.from(jpeg, 'base64')
+            body: state.corruptFrame
+              ? Buffer.from([255, 216, 255, 217])
+              : Buffer.from(jpeg, 'base64')
           })
         : reply({}, 503)
     if (p === '/api/admin/security/evidence')
@@ -235,6 +243,27 @@ async function fixture(page, role) {
         },
         controls: [],
         storage: { sessions: 1, receipts: 1, commands: 1 },
+        operations: {
+          devices_online: 2,
+          devices_offline: 1,
+          devices_clock_skew: 0,
+          devices_never_seen: 1,
+          devices_disabled: 1,
+          alarms_pending: 10,
+          alarms_unacknowledged: 9,
+          oldest_pending_alarm_age_seconds: 350,
+          commands_pending: 2,
+          commands_overdue: 1,
+          receipts_5m: 12,
+          receipt_errors_5m: 2,
+          max_receipt_delay_5m_seconds: 3.54,
+          mail_ready: 4,
+          mail_sending: 2,
+          mail_delayed: 0,
+          mail_abandoned: 1,
+          mail_failed: 2,
+          media_assets: 28
+        },
         limitations: [],
         verification: null,
         verification_status: 'missing'
@@ -356,6 +385,36 @@ async function run() {
         await page.goto(base + '/admin/demo')
         await page.getByRole('img', { name: '门口实时画面' }).waitFor()
         await page.locator('.live-lock[data-bolt="LOCKED"]').waitFor()
+        state.freeze = true
+        await page.getByText('实时画面已中断').waitFor({ timeout: 6000 })
+        await page.getByText('设备反馈已中断').waitFor({ timeout: 6000 })
+        assert.equal(await page.locator('.live-frame img').count(), 0)
+        assert.equal(await page.locator('.live-lock').getAttribute('data-bolt'), 'UNKNOWN')
+        state.freeze = false
+        await page.getByRole('img', { name: '门口实时画面' }).waitFor()
+        await page.locator('.live-lock[data-bolt="LOCKED"]').waitFor()
+        let release
+        state.hold = new Promise((resolve) => {
+          release = resolve
+        })
+        try {
+          await Promise.all([
+            page.getByText('实时画面已中断').waitFor({ timeout: 5000 }),
+            page.getByText('设备反馈已中断').waitFor({ timeout: 5000 })
+          ])
+          assert.equal(await page.locator('.live-frame img').count(), 0)
+          assert.equal(await page.locator('.live-lock').getAttribute('data-bolt'), 'UNKNOWN')
+        } finally {
+          state.hold = null
+          release()
+        }
+        await page.getByRole('img', { name: '门口实时画面' }).waitFor()
+        await page.locator('.live-lock[data-bolt="LOCKED"]').waitFor()
+        state.corruptFrame = true
+        await page.getByText('实时画面已中断').waitFor()
+        assert.equal(await page.locator('.live-lock').getAttribute('data-bolt'), 'LOCKED')
+        state.corruptFrame = false
+        await page.getByRole('img', { name: '门口实时画面' }).waitFor()
         state.preview = false
         state.state = false
         await page.getByText('实时画面已中断').waitFor()

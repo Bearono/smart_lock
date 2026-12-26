@@ -56,9 +56,12 @@ def upgrade_schema():
             "device_id": "VARCHAR(50)",
             "status": "VARCHAR(20) DEFAULT 'pending'",
             "revision": "INTEGER NOT NULL DEFAULT 0",
+            "acknowledged_by": "VARCHAR(80)",
+            "acknowledged_at": "DATETIME",
             "handled_by": "VARCHAR(80)",
             "handled_at": "DATETIME",
         },
+        "alarm_transitions": {"event": "VARCHAR(20) NOT NULL DEFAULT 'status'"},
         "mfa_credentials": {
             "last_totp_counter": "BIGINT NOT NULL DEFAULT -1",
             "failed_attempts": "INTEGER DEFAULT 0",
@@ -85,6 +88,7 @@ def upgrade_schema():
     for table_name in (
         "unlock_tokens",
         "alarm_logs",
+        "alarm_deliveries",
         "access_logs",
         "door_commands",
         "entry_attempts",

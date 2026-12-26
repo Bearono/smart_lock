@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from flask import current_app
+from app.operating_metrics import snapshot
 from app.models import DeviceSecuritySession, SecureMessageReceipt, DoorCommand
 from pathlib import Path
 import json
@@ -97,6 +98,7 @@ def evidence():
                 "detail": "生产认证要求同帧防伪分数；缺失或低分拒绝，阈值仍需实机评测",
             },
         ],
+        "operations": snapshot(),
         "storage": {
             "sessions": DeviceSecuritySession.query.count(),
             "receipts": SecureMessageReceipt.query.count(),

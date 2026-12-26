@@ -3,7 +3,8 @@ import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 /** Suppress cached live values across tab suspension until the first fresh response. */
 export function useVisibleRefresh(
   resource: { load: () => Promise<unknown>; loading: Ref<boolean> },
-  interval: number
+  interval: number,
+  shouldPoll: () => boolean = () => true
 ) {
   const stale = ref(true)
   let timer: number
@@ -23,7 +24,7 @@ export function useVisibleRefresh(
   onMounted(() => {
     void refresh()
     timer = window.setInterval(() => {
-      if (!resource.loading.value) void refresh()
+      if (!resource.loading.value && shouldPoll()) void refresh()
     }, interval)
     document.addEventListener('visibilitychange', visibilityChanged)
   })

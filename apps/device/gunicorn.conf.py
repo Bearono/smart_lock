@@ -1,6 +1,7 @@
 """Start background work after fork, exactly once per device worker."""
 
 backlog = 8
+access_log_format = "source=device status=%(s)s duration_us=%(D)s"
 
 
 def post_worker_init(worker):

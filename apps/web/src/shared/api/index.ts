@@ -126,21 +126,16 @@ export const mfa = {
 
 export const alarm = {
   list: async (
-    status?: AlarmStatus,
-    limit = 10,
-    page = 1,
-    deviceId?: string,
-    emailStatus?: string
+    params: {
+      status?: AlarmStatus
+      limit?: number
+      page?: number
+      device_id?: string
+      email_status?: string
+      acknowledged?: boolean
+    } = {}
   ) => {
-    const { data, headers } = await api.get<Alarm[]>('/api/alarms', {
-      params: {
-        status,
-        limit,
-        page,
-        device_id: deviceId || undefined,
-        email_status: emailStatus || undefined
-      }
-    })
+    const { data, headers } = await api.get<Alarm[]>('/api/alarms', { params })
     const total = Number(headers['x-total-count'])
     return {
       data: { items: data, total: Number.isSafeInteger(total) && total >= 0 ? total : data.length }
@@ -148,9 +143,9 @@ export const alarm = {
   },
   history: (alarmId: number, before?: number) =>
     api.get<AlarmHistory>(`/api/alarms/${alarmId}/history`, { params: { before } }),
-  update: (item: Alarm, status: AlarmStatus, note: string) =>
+  update: (item: Alarm, action: AlarmStatus | 'acknowledge', note: string) =>
     api.patch(`/api/alarms/${item.id}`, {
-      status,
+      ...(action === 'acknowledge' ? { action } : { status: action }),
       expected_status: item.status,
       expected_revision: item.revision,
       note: note.trim()

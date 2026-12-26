@@ -65,6 +65,11 @@ def commands(output):
             ],
             ROOT,
         ),
+        (
+            "operations",
+            [sys.executable, "-B", "-W", "error", "apps/api/tests/verify_operations.py"],
+            ROOT,
+        ),
         ("frontend-tests", [npm, "test"], frontend),
         ("frontend-lint", [npm, "run", "lint"], frontend),
         ("frontend-types", [npm, "run", "typecheck"], frontend),

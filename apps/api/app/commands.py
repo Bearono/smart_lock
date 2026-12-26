@@ -45,8 +45,31 @@ def register_commands(app):
             "Credentials updated; existing login and door capabilities revoked. Approval and role unchanged."
         )
 
+    @app.cli.command("ops-metrics")
+    @with_appcontext
+    def ops_metrics():
+        """Export an aggregate Prometheus snapshot to stdout."""
+        from app.operating_metrics import prometheus_text
+
+        click.echo(prometheus_text(), nl=False)
+
+    @app.cli.command("audit-retention")
+    @click.option("--older-than-days", type=click.IntRange(1, 365000), required=True)
+    @click.option(
+        "--fail-on-overdue", is_flag=True, help="Exit nonzero for overdue media or old records."
+    )
+    @with_appcontext
+    def audit_retention(older_than_days, fail_on_overdue):
+        """Count records and files requiring review without deleting anything."""
+        from app.maintenance import retention_report
+
+        report = retention_report(older_than_days)
+        click.echo(json.dumps(report, sort_keys=True))
+        if fail_on_overdue and any(report["overdue"].values()):
+            raise click.ClickException("Retention review required")
+
     @app.cli.command("prune-media")
-    @click.option("--older-than-days", type=click.IntRange(1), required=True)
+    @click.option("--older-than-days", type=click.IntRange(1, 365000), required=True)
     @click.option("--limit", type=click.IntRange(1, 10000), default=1000)
     @click.option(
         "--apply", is_flag=True, help="Delete matching media; omitted means preview only."

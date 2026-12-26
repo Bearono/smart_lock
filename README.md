@@ -4,7 +4,7 @@
 
 门序是一套支持树莓派人脸识别的门禁系统。住户走到门前，设备完成人脸识别和活体检测，后台核对登记状态与通行权限。授权通过后，ARM64 模拟门锁解锁，约五秒后自动复锁。
 
-[部署](deploy/README.md) · [架构](docs/architecture.md) · [开发](docs/development.md) · [API 参考](docs/reference/api.md) · [工程对标](docs/design/industrial-readiness.md) · [文档目录](docs/README.md)
+[部署](deploy/README.md) · [架构](docs/architecture.md) · [开发](docs/development.md) · [API 参考](docs/reference/api.md) · [运行与恢复](docs/operations.md) · [工程对标](docs/design/industrial-readiness.md) · [文档目录](docs/README.md)
 
 ## 快速体验
 
@@ -61,7 +61,11 @@ python manage.py stack stop
 ```sh
 python manage.py check
 python manage.py verify --output releases/verification
+# 安装 Web 指南中的 Playwright 浏览器后执行
+python manage.py verify-browser
 ```
+
+软件验收包含隔离的并发、媒体留存和恢复演练。加长测试用 `python manage.py verify-operations --workers 8 --seconds 310`，详见[运行与恢复手册](docs/operations.md)。
 
 安装 Docker 后可运行 `python manage.py verify-docker --verification releases/verification`。该命令使用新建的测试证书和数据卷，核对四个镜像、HTTPS 会话、报警处理和 ARM64 模拟锁。首次构建会编译 dlib。详见[隔离验收与现场核验](docs/design/industrial-readiness.md)。
 

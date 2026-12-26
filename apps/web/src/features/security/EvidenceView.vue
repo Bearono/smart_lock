@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { useVisibleRefresh } from '../../shared/lib/useVisibleRefresh'
+import { serverTime } from '../../shared/lib/presentation.js'
+import OperationsSummary from './OperationsSummary.vue'
 import type { Evidence } from '../../shared/api/records'
 import { admin } from '../../shared/api/index.ts'
 import { useResource } from '../../shared/lib/useResource.ts'
@@ -16,24 +18,26 @@ const verificationLabels = {
   invalid: '报告损坏，无法读取',
   missing: '暂无软件检查报告'
 }
-function refresh() {
-  return resource.load()
-}
-onMounted(refresh)
+const { stale, refresh } = useVisibleRefresh(resource, 30000)
 </script>
 <template>
   <PageHeading title="安全证据">
     <button class="button" :disabled="loading" @click="refresh">刷新</button>
   </PageHeading>
   <InlineNotice v-if="error" tone="warning">{{ error }}</InlineNotice>
-  <div v-if="data" class="stack">
+  <div v-if="data && !stale && !error" class="stack">
+    <OperationsSummary
+      v-if="data.operations"
+      :stats="data.operations"
+      :observed-at="data.observed_at"
+    />
     <section class="panel">
       <div class="panel-head"><h3>离线软件验收报告</h3></div>
       <p class="panel-body" role="status">{{ verificationLabels[data.verification_status] }}</p>
       <div v-if="data.verification" class="panel-body stack">
         <dl class="detail-list">
           <dt>生成时间</dt>
-          <dd>{{ data.verification.created_at }}</dd>
+          <dd>{{ serverTime(data.verification.created_at) }}</dd>
           <dt>环境</dt>
           <dd>{{ data.verification.environment }}</dd>
           <dt>Git 基线</dt>
@@ -43,9 +47,12 @@ onMounted(refresh)
           <dt>验证范围</dt>
           <dd>{{ data.verification.scope }}</dd>
         </dl>
-        <p v-for="check in data.verification.checks" :key="check.name">
-          {{ check.name }} · {{ check.exit_code === 0 ? '通过' : '未通过' }}
-        </p>
+        <details>
+          <summary>查看检查明细（{{ data.verification.checks.length }} 项）</summary>
+          <p v-for="check in data.verification.checks" :key="check.name">
+            {{ check.name }} · {{ check.exit_code === 0 ? '通过' : '未通过' }}
+          </p>
+        </details>
       </div>
     </section>
     <section class="panel">
@@ -61,7 +68,7 @@ onMounted(refresh)
         <dt>历史上传</dt>
         <dd>{{ data.protocol.legacy_upload_enabled ? '已开启' : '关闭' }}</dd>
         <dt>观察时间</dt>
-        <dd>{{ data.observed_at }}</dd>
+        <dd>{{ serverTime(data.observed_at) }}</dd>
       </dl>
     </section>
     <section class="panel">
@@ -74,12 +81,19 @@ onMounted(refresh)
       </div>
     </section>
     <section class="panel">
-      <div class="panel-head"><h3>累计数据库记录</h3></div>
+      <div class="panel-head"><h3>当前数据库记录</h3></div>
       <div class="panel-body">
         <p>
           会话 {{ data.storage.sessions }} · 防重放凭据 {{ data.storage.receipts }} · 命令
           {{ data.storage.commands }}
+          <template v-if="data.operations">· 快照 {{ data.operations.media_assets }}</template>
         </p>
+      </div>
+    </section>
+    <section v-if="data.limitations.length" class="panel">
+      <div class="panel-head"><h3>验证范围与限制</h3></div>
+      <div class="panel-body stack">
+        <p v-for="item in data.limitations" :key="item">{{ item }}</p>
       </div>
     </section>
   </div>

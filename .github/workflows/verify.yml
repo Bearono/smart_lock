@@ -32,6 +32,14 @@ jobs:
       - run: python tools/verify_protocol_package.py --output /tmp/protocol-wheel
       - run: python tools/audit_dependencies.py --output /tmp/dependency-audit.json
       - run: python -B -W error -m unittest discover -s apps/api/tests -p 'test_*.py' -v
+      - name: Verify concurrent API operations, media retention and SQLite recovery
+        run: python -B -W error manage.py verify-operations --seconds 15 > /tmp/operations.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: operations-review
+          path: /tmp/operations.json
+          if-no-files-found: ignore
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -51,8 +59,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run format:check
       - run: npm test
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -60,20 +67,8 @@ jobs:
           cache-dependency-path: apps/api/requirements.lock
       - name: Install browser fixture dependencies
         run: python -m pip install -r ../api/requirements.txt ../../packages/smartlock_protocol
-      - name: Browser acceptance
-        run: |
-          python ../api/tests/browser_fixture.py > /tmp/smartlock-fixture.log 2>&1 &
-          fixture_pid=$!
-          npm run serve -- --port 5173 > /tmp/smartlock-vite.log 2>&1 &
-          web_pid=$!
-          trap 'kill "$fixture_pid" "$web_pid" 2>/dev/null || true' EXIT
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/health/ready
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:5173/ > /dev/null
-          npm run test:browser
-          npm run test:material
-          npm run test:device-console
-          npm run test:lock-simulator
-          ISOLATED_BACKEND_FIXTURE=1 npm run test:integration
+      - name: Build and verify production UI with Chromium and WebKit
+        run: python ../../manage.py verify-browser
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

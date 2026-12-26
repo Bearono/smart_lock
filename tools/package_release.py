@@ -120,6 +120,7 @@ CHECK_NAMES = (
     "python-format",
     "protocol-wheel",
     "backend",
+    "operations",
     "frontend-tests",
     "frontend-lint",
     "frontend-types",

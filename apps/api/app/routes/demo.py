@@ -43,16 +43,18 @@ def fresh_time(value, max_age):
         instant = float(value)
     except (TypeError, ValueError, OverflowError):
         abort(502, description="Invalid device timestamp")
-    if not -2 <= time.time() - instant <= max_age:
+    age = time.time() - instant
+    if not -2 <= age <= max_age:
         abort(503, description="Device observation expired")
-    return instant
+    # Report remaining life as a duration so the browser needs no clock sync.
+    return instant, str(int(1000 * (max_age - max(0, age))))
 
 
 @demo_bp.get("/devices/<device_id>/preview")
 @admin_required
 def preview(device_id):
     image, headers = device_read(device_id, "/entry/preview", "image/jpeg", 1024 * 1024)
-    instant = fresh_time(headers.get("X-Captured-At"), 5)
+    instant, ttl = fresh_time(headers.get("X-Captured-At"), 5)
     sequence = headers.get("X-Frame-Sequence", "")
     if (
         not sequence.isascii()
@@ -65,6 +67,7 @@ def preview(device_id):
         image,
         mimetype="image/jpeg",
         headers={
+            "X-Observation-TTL-Ms": ttl,
             "X-Frame-Sequence": sequence,
             "X-Captured-At": str(instant),
         },
@@ -96,11 +99,11 @@ def observation(device_id):
         )
     ):
         abort(502, description="Invalid device observation")
-    instant = fresh_time(state.get("observed_at"), 10)
+    instant, ttl = fresh_time(state.get("observed_at"), 10)
     return {
         "device_id": device_id,
         "reported_status": state["reported_status"],
         "execution_mode": state["execution_mode"],
         "stage": state["stage"],
         "observed_at": datetime.fromtimestamp(instant, timezone.utc).isoformat(),
-    }
+    }, {"X-Observation-TTL-Ms": ttl}

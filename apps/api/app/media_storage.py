@@ -39,10 +39,17 @@ def unprotect(content, filename, device_id):
         raise CredentialStorageError("Media storage authentication failed") from exc
 
 
+def legacy_directory():
+    root = Path(current_app.config["UPLOAD_FOLDER"])
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise ValueError("Invalid legacy storage directory")
+    return root.resolve()
+
+
 def legacy_path(filename):
     if not re.fullmatch(r"[a-f0-9]{32}\.jpg", filename):
         raise ValueError("Unexpected media filename; manual review required")
-    root = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
+    root = legacy_directory()
     path = root / filename
     if path.is_symlink() or path.resolve().parent != root:
         raise ValueError("Media path escapes configured storage")
@@ -77,11 +84,14 @@ def migrate_media():
 
 
 def legacy_files():
-    root = Path(current_app.config["UPLOAD_FOLDER"])
+    root = legacy_directory()
     if root.is_dir():
         for path in root.iterdir():
             if re.fullmatch(r"[a-f0-9]{32}\.jpg", path.name):
-                yield legacy_path(path.name)
+                file = legacy_path(path.name)
+                if not file.is_file():
+                    raise ValueError("Invalid legacy media file")
+                yield file
 
 
 def clean_legacy_files():

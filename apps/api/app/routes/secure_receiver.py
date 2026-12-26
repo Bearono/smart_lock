@@ -8,7 +8,8 @@ from app.extensions import db
 from app.routes.admin import admin_required
 from app.models import MediaAsset
 from app.permissions import require_device
-from app.media_storage import legacy_path, read_asset
+from app.media_storage import read_asset
+from app.maintenance import remove_media
 from app.media_ingest import save_snapshot_image
 from app.secure_payload import decrypt_secure_payload
 
@@ -41,11 +42,11 @@ def clear_snapshot():
     if not asset:
         abort(404)
     require_device(asset.device_id)
-    path = legacy_path(asset.filename) if asset.encrypted_content is None else None
-    db.session.delete(asset)
-    db.session.commit()
-    if path is not None:
-        path.unlink(missing_ok=True)
+    try:
+        remove_media([asset])
+    except ValueError:
+        db.session.rollback()
+        return jsonify(msg="Media storage requires operator review"), 409
     return jsonify(msg="Snapshot cleared"), 200
 
 

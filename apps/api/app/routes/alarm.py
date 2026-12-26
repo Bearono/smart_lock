@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt_identity
@@ -6,7 +6,7 @@ from flask_jwt_extended import get_jwt_identity
 from app.extensions import db
 from app.models import AlarmDelivery, AlarmLog, AlarmTransition
 from app.provisioning import validate_device_id
-from app.notifications import queue_alarm
+from app.notifications import MAX_ATTEMPTS, queue_alarm
 from app.validation import pagination, valid_row_id
 from .admin import admin_required
 
@@ -45,15 +45,45 @@ def trigger_alarm():
     return jsonify(status="success", snapshot=None), 200
 
 
+def alarm_payload(alarm, delivery):
+    # A sending lease (or the value left after success) is not a scheduled retry.
+    retry_at = None
+    if (
+        delivery
+        and delivery.status == "pending"
+        and 0 < delivery.attempts < MAX_ATTEMPTS
+        and delivery.next_attempt_at > 0
+    ):
+        retry_at = datetime.fromtimestamp(delivery.next_attempt_at, timezone.utc).isoformat(
+            timespec="seconds"
+        )
+    return dict(
+        alarm.to_dict(),
+        email_status=delivery.status if delivery else "untracked",
+        email_attempts=delivery.attempts if delivery else None,
+        email_max_attempts=MAX_ATTEMPTS if delivery else None,
+        email_retry_at=retry_at,
+    )
+
+
 @alarm_bp.route("/api/alarms", methods=["GET"])
 @admin_required
 def get_alarms():
     status = request.args.get("status")
     page, limit = pagination(request.args, size_key="limit")
 
-    query = db.session.query(AlarmLog, AlarmDelivery.status).outerjoin(
+    query = db.session.query(AlarmLog, AlarmDelivery).outerjoin(
         AlarmDelivery, AlarmDelivery.alarm_id == AlarmLog.id
     )
+    acknowledged = request.args.get("acknowledged")
+    if acknowledged is not None:
+        if acknowledged not in ("true", "false"):
+            return jsonify(msg="Invalid acknowledgement filter"), 400
+        query = query.filter(
+            AlarmLog.acknowledged_at.is_not(None)
+            if acknowledged == "true"
+            else AlarmLog.acknowledged_at.is_(None)
+        )
     delivery = request.args.get("email_status")
     if delivery == "untracked":
         query = query.filter(AlarmDelivery.alarm_id.is_(None))
@@ -78,9 +108,7 @@ def get_alarms():
         .limit(limit)
         .all()
     )
-    response = jsonify(
-        [dict(log.to_dict(), email_status=state or "untracked") for log, state in logs]
-    )
+    response = jsonify([alarm_payload(log, delivery) for log, delivery in logs])
     response.headers["X-Total-Count"] = str(total)
     return response
 
@@ -114,10 +142,17 @@ def update_alarm(alarm_id):
     data = request.get_json() or {}
     status = data.get("status")
     expected = data.get("expected_status")
-    if status not in ALARM_STATES or ("expected_status" in data and expected not in ALARM_STATES):
+    acknowledge = data.get("action") == "acknowledge"
+    if ("action" in data and not acknowledge) or (acknowledge and "status" in data):
+        return jsonify(msg="Invalid alarm action"), 400
+    if (not acknowledge and status not in ALARM_STATES) or (
+        "expected_status" in data and expected not in ALARM_STATES
+    ):
         return jsonify(msg="status must be pending, resolved or ignored"), 400
     revision = data.get("expected_revision")
-    if "expected_revision" in data and (type(revision) is not int or not 0 <= revision < 2**63):
+    if (acknowledge or "expected_revision" in data) and (
+        type(revision) is not int or not 0 <= revision < 2**63
+    ):
         return jsonify(msg="Invalid alarm revision"), 400
     note = data.get("note", "")
     if not isinstance(note, str) or len(note) > 200 or (note and not note.isprintable()):
@@ -130,21 +165,28 @@ def update_alarm(alarm_id):
         revision is not None and alarm.revision != revision
     ):
         return alarm_conflict()
-    if alarm.status == status:
-        return jsonify(alarm.to_dict()), 200
-
     actor = get_jwt_identity()
     now = datetime.now()
     previous = alarm.status
     version = alarm.revision
+    values = {"revision": version + 1}
+    if acknowledge:
+        if previous != "pending" or alarm.acknowledged_at is not None:
+            return alarm_conflict()
+        status = previous
+        values.update(acknowledged_by=actor, acknowledged_at=now)
+    else:
+        if previous == status:
+            return jsonify(alarm_payload(alarm, db.session.get(AlarmDelivery, alarm_id))), 200
+        values.update(status=status, handled_by=actor, handled_at=now)
+        # Reopening begins a new round of triage. The prior sign-off remains in history.
+        if status == "pending":
+            values.update(
+                handled_by=None, handled_at=None, acknowledged_by=None, acknowledged_at=None
+            )
+
     changed = AlarmLog.query.filter_by(id=alarm_id, status=previous, revision=version).update(
-        {
-            "status": status,
-            "revision": version + 1,
-            "handled_by": None if status == "pending" else actor,
-            "handled_at": None if status == "pending" else now,
-        },
-        synchronize_session="fetch",
+        values, synchronize_session="fetch"
     )
     if not changed:
         db.session.rollback()
@@ -154,6 +196,7 @@ def update_alarm(alarm_id):
         AlarmTransition(
             alarm_id=alarm_id,
             revision=version + 1,
+            event="acknowledge" if acknowledge else "status",
             from_status=previous,
             to_status=status,
             actor=actor,
@@ -161,6 +204,6 @@ def update_alarm(alarm_id):
             note=note.strip() or None,
         )
     )
-    result = alarm.to_dict()
+    result = alarm_payload(alarm, db.session.get(AlarmDelivery, alarm_id))
     db.session.commit()
     return jsonify(result), 200

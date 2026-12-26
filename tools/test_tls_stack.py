@@ -186,7 +186,11 @@ with app.app_context():
                 response.headers.get("X-Frame-Options") == "DENY"
                 and response.headers.get("X-Content-Type-Options") == "nosniff",
             )
-            check("anonymous session rejected", get("/api/account/session").status_code == 401)
+            marker = secrets.token_hex(12)
+            check(
+                "anonymous session rejected",
+                get("/api/account/session?probe=" + marker).status_code == 401,
+            )
             with requests.Session() as resident:
                 resident.trust_env = False
                 resident.verify = session.verify
@@ -280,17 +284,61 @@ with app.app_context():
             )
             alarm = get("/api/alarms?status=pending").json()[0]
             url = f"/api/alarms/{alarm['id']}"
+            ack = session.patch(
+                base + url,
+                json={"action": "acknowledge", "expected_revision": alarm["revision"]},
+                headers=headers,
+                timeout=15,
+            )
+            check(
+                "acknowledged alarm stays pending and unhandled",
+                ack.status_code == 200
+                and ack.json()["revision"] == 1
+                and ack.json()["handled_at"] is None
+                and get("/api/alarms?status=pending&acknowledged=true").json()[0]["id"]
+                == alarm["id"],
+            )
+            gauges = get("/api/admin/security/evidence").json()["operations"]
+            check(
+                "shared alarm metrics after acknowledgement",
+                gauges["alarms_pending"] == 1 and gauges["alarms_unacknowledged"] == 0,
+            )
+            metrics = compose("exec", "-T", "backend", "flask", "--app", "run", "ops-metrics")
+            check(
+                "operator metrics match worker data",
+                "smartlock_alarms_pending 1" in metrics.splitlines()
+                and "smartlock_alarms_unacknowledged 0" in metrics.splitlines(),
+            )
+            retention = json.loads(
+                compose(
+                    "exec",
+                    "-T",
+                    "backend",
+                    "flask",
+                    "--app",
+                    "run",
+                    "audit-retention",
+                    "--older-than-days",
+                    "30",
+                    "--fail-on-overdue",
+                )
+            )
+            check("fresh deployment retention check", not any(retention["overdue"].values()))
             change = {
                 "status": "resolved",
-                "expected_revision": alarm["revision"],
+                "expected_revision": ack.json()["revision"],
                 "note": "已核对",
             }
             result = session.patch(base + url, json=change, headers=headers, timeout=15)
             check(
                 "administrator transition and history agree",
                 result.status_code == 200
-                and result.json()["revision"] == 1
-                and get(url + "/history").json()["items"][0]["note"] == "已核对",
+                and result.json()["revision"] == 2
+                and [
+                    (entry["event"], entry["note"])
+                    for entry in get(url + "/history").json()["items"]
+                ]
+                == [("status", "已核对"), ("acknowledge", None)],
             )
             check(
                 "stale revision rejected by API behind proxy",
@@ -304,11 +352,38 @@ with app.app_context():
             check("browser cookie cleared", get("/api/account/session").status_code == 401)
             session.cookies.set_cookie(cookie)
             check("copied old cookie revoked", get("/api/account/session").status_code == 401)
+            logs = compose("logs", "--no-color", "backend", "web", private=True)
+            check(
+                "access logs capture latency without request targets",
+                marker not in logs
+                and "source=api status=401 duration_us=" in logs
+                and "source=proxy status=401 duration_s=" in logs,
+            )
             compose("restart", "backend")
             compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "120")
             check(
                 "revocation persists across workers and restart",
                 get("/api/account/session").status_code == 401,
+            )
+            # No writers may run during a real offline backup, even in this disposable project.
+            compose("stop", "web", "backend")
+            recovered = compose(
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "init",
+                "sh",
+                "-ec",
+                "python /app/backup.py backup /tmp/offline.zip && python /app/backup.py verify /tmp/offline.zip",
+            )
+            counts = json.loads(recovered.splitlines()[-1])["records"]
+            check(
+                "offline backup read with container secrets",
+                counts["users"] == 2
+                and counts["credentials"] == 1
+                and counts["alarms"] == 1
+                and counts["transitions"] == 2,
             )
             report["passed"] = True
         finally:

@@ -76,7 +76,12 @@ class MigrationTests(unittest.TestCase):
         app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://"})
         with app.app_context():
             expected = {
-                "door_commands": {"ix_command_device_status_created"},
+                "door_commands": {
+                    "ix_command_device_status_created",
+                    "ix_command_status_expires",
+                    "ix_command_receipt_time",
+                },
+                "alarm_deliveries": {"ix_delivery_status_next"},
                 "entry_attempts": {"ix_entry_device_time_attempt", "ix_entry_user_time_attempt"},
                 "alarm_logs": {"ix_alarm_status_time_id", "ix_alarm_device_time_id"},
             }
@@ -92,6 +97,31 @@ class MigrationTests(unittest.TestCase):
                 self.assertTrue(names <= found)
             db.session.remove()
             db.engine.dispose()
+
+    def test_existing_transition_rows_remain_status_events(self):
+        from app.models import AlarmTransition
+        from app.schema import upgrade_schema
+
+        app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://"})
+        with app.app_context():
+            self.addCleanup(db.engine.dispose)
+            db.session.execute(db.text("ALTER TABLE alarm_transitions DROP COLUMN event"))
+            db.session.execute(
+                db.text("""
+                INSERT INTO alarm_logs(id, alarm_type, revision, status) VALUES (1,'legacy',1,'resolved')
+            """)
+            )
+            db.session.execute(
+                db.text("""
+                INSERT INTO alarm_transitions(alarm_id,revision,from_status,to_status,actor,changed_at)
+                VALUES(1,1,'pending','resolved','old-operator','2026-01-01 00:00:00')
+            """)
+            )
+            db.session.commit()
+            upgrade_schema()
+            upgrade_schema()
+            transition = AlarmTransition.query.one()
+            self.assertEqual((transition.event, transition.actor), ("status", "old-operator"))
 
     def test_old_schema_is_upgraded_without_assigning_legacy_permissions(self):
         with TemporaryDirectory() as directory, ExitStack() as cleanup:
@@ -134,6 +164,8 @@ class MigrationTests(unittest.TestCase):
                     from app.models import AlarmLog, AlarmTransition, UnlockToken
 
                     alarm = db.session.get(AlarmLog, 1)
+                    self.assertIsNone(alarm.acknowledged_by)
+                    self.assertIsNone(alarm.acknowledged_at)
                     self.assertEqual((alarm.revision, alarm.handled_by), (0, "old-operator"))
                     self.assertEqual(AlarmTransition.query.count(), 0)
 

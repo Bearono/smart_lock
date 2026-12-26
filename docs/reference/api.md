@@ -82,14 +82,18 @@
 | `POST /api/snapshot/clear` | 在 `snapshot` 或 `snapshot_url` 中提交接口返回的私有快照路径。 |
 | `GET /api/face/logs` | 查询识别记录。可按 `device_id`、`passed` 筛选，支持 `page` 和 `per_page`。 |
 | `POST /api/trigger_alarm` | 管理员创建待处理告警并按配置安排邮件通知。可提交 `type`（1 至 50 个字符）和 `message`（最多 200 个字符）。 |
-| `GET /api/alarms` | 按 `status`、`device_id` 和 `email_status` 组合筛选，非法条件返回 400。每条告警包含从 0 开始的 `revision`。`page` 从 1 开始，`limit` 默认 10、上限 100。响应体为数组，响应头 `X-Total-Count` 给出符合条件的总条数。 |
-| `PATCH /api/alarms/{id}` | 提交 `status`，可选 `pending`、`resolved` 或 `ignored`。客户端应一并传回 `expected_status` 和 `expected_revision`，冲突返回 409 和 `ALARM_CHANGED`。旧客户端可省略，但仅核对状态无法识别重开。可附 `note`（最多 200 个可打印字符）。状态不变时不追加记录。 |
-| `GET /api/alarms/{id}/history` | 仅管理员可读。按版本倒序返回 `items`（每次最多 10 条），含变更前后状态、版本、操作人、时间和备注。下一次传 `before=next_before`，游标为 `null` 时结束。 |
+| `GET /api/alarms` | 按 `status`、`acknowledged`（`true` 或 `false`）、`device_id` 和 `email_status` 组合筛选，非法条件返回 400。每条告警包含从 0 开始的 `revision`。`page` 从 1 开始，`limit` 默认 10、上限 100。响应体为数组，响应头 `X-Total-Count` 给出符合条件的总条数。 |
+| `PATCH /api/alarms/{id}` | 签收时提交 `{"action":"acknowledge","expected_revision":0}`，将 0 换成当前版本号。仅允许签收尚未签收的待处理告警。变更状态时单独提交 `status`（`pending`、`resolved` 或 `ignored`）。两种操作均可附 `note`（最多 200 个可打印字符）。 |
+| `GET /api/alarms/{id}/history` | 按版本倒序返回 `items`（每次最多 10 条），含事件类型 `event`（签收为 `acknowledge`，状态变更为 `status`）、变更前后状态、版本、操作人、时间和备注。下一次传 `before=next_before`，游标为 `null` 时结束。 |
+| `GET /api/admin/security/evidence` | 读取运行配置、计数和离线验收摘要。`operations` 仅返回[运行指标](../operations.md#值班检查)中的汇总数值，字段名省略 `smartlock_` 前缀。`verification_status` 为 `passed` 时，报告通过且源码指纹与当前镜像一致。 |
 
-重新设为待处理时清空当前处理人和处理时间，原处理记录保留在历史中。迁移前的告警保留原状态和最后处理人，历史从升级后第一次实际变更开始。邮件投递状态单独记录。
-| `GET /api/admin/security/evidence` | 读取运行配置、计数和离线验收摘要。`verification_status` 为 `passed` 时，报告通过且源码指纹与当前镜像一致。 |
+`preview` 与 `demo` 响应头中的 `X-Observation-TTL-Ms` 表示服务器检查时剩余的有效毫秒数。自设备采集起，画面有效期为 5 秒，锁舌反馈为 10 秒。浏览器扣减请求和解码耗时，同一画面或锁舌读数最多展示 3 秒。重复的帧序号和读数时间不会延长展示期限。
 
-告警的处理状态和邮件投递状态为两个独立字段。可按 `pending`、`sending`、`failed`、`sent`、`disabled` 或 `untracked`（无投递记录）筛选邮件，筛选先于分页。`email_status` 为 `disabled` 表示入队时未配置邮件，`sent` 表示 SMTP 服务器接受了邮件。收件箱送达需要单独确认。
+签收记录在 `acknowledged_by` 和 `acknowledged_at`。签收后仍计入待处理数，其他管理员也能处理。解决或忽略后保留签收信息。重新设为待处理时清空本轮签收与处理字段，原记录保留在历史中。升级前的处理记录仍为状态变更，不推断签收人。
+
+客户端应一并提交 `expected_status` 和 `expected_revision`。版本冲突、重复签收或尝试签收已结束的告警返回 409 和 `ALARM_CHANGED`。旧客户端变更状态时可省略版本，但仅核对状态无法识别签收与重开。重复设置相同状态不追加记录。
+
+告警处理与邮件投递相互独立。`email_attempts` 为已占用的尝试次数，`email_max_attempts` 为尝试上限，无投递记录时二者均为空。仅在等待重试时提供 `email_retry_at`（UTC）。可按 `pending`、`sending`、`failed`、`sent`、`disabled` 或 `untracked`（无投递记录）筛选邮件，筛选先于分页。`email_status` 为 `disabled` 表示入队时未配置邮件，`sent` 表示 SMTP 服务器接受了邮件。收件箱送达需要单独确认。
 
 ## 访客通行
 

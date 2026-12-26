@@ -181,6 +181,8 @@ docker compose -f deploy/compose/device.yaml -f deploy/compose/device.tls.yaml -
 
 ## 升级、备份与恢复
 
+升级前先按[运行与恢复手册](../docs/operations.md#恢复与回退)复验备份，在临时副本检查数据库外键、加密快照和凭据可读性。
+
 后台备份在归档根目录保留 `manifest.json` 用于校验，遇到同名源文件或空数据库会停止。恢复时边解压边校验文件，全部文件和数据库检查通过后才替换空目录。
 
 每个恢复点记录提交、镜像标识和采集时间。先暂停现场通行和管理操作，在 Pi 执行 `systemctl --user stop smart-lock-device`（USB 部署停止设备 Compose 项目），再在电脑执行 `python manage.py stack stop` 停止后台、通知与模拟器。保持所有写入方停止，直到以下四部分全部备份完毕。

@@ -52,7 +52,9 @@ def register_http_hooks(app):
                 "Content-Type, Authorization, X-CSRF-TOKEN, X-SmartLock-Session"
             )
             response.headers["Access-Control-Allow-Credentials"] = "true"
-            response.headers["Access-Control-Expose-Headers"] = "X-Total-Count, Retry-After"
+            response.headers["Access-Control-Expose-Headers"] = (
+                "X-Total-Count, Retry-After, X-Frame-Sequence, X-Captured-At, X-Observation-TTL-Ms"
+            )
             response.headers["Access-Control-Allow-Methods"] = (
                 "GET, POST, PUT, PATCH, DELETE, OPTIONS"
             )

@@ -4,6 +4,7 @@ Run explicitly: python tests/browser_fixture.py. The database and images live in
 a temporary directory and are removed when the process exits normally.
 """
 
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +21,8 @@ from app.models import AlarmLog, Device, DeviceGrant, DeviceProvisioning, User
 from app.security_store import _cipher
 
 
-if __name__ == "__main__":
+@contextmanager
+def browser_fixture(port=0):
     with TemporaryDirectory(prefix="smart-lock-browser-") as directory:
         app = create_app(
             {
@@ -81,13 +83,17 @@ if __name__ == "__main__":
 
         # Match the loopback integration harness and drain request threads
         # before removing SQLite files, including when CI sends SIGTERM.
-        port = int(os.environ.get("SMARTLOCK_BROWSER_FIXTURE_PORT", "8000"))
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
             with make_server("127.0.0.1", port, app, threaded=True) as server:
                 server.daemon_threads = False
-                print(f"Browser fixture ready at http://127.0.0.1:{server.server_port}", flush=True)
-                server.serve_forever()
+                yield server
         finally:
             with app.app_context():
                 db.engine.dispose()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with browser_fixture(int(os.environ.get("SMARTLOCK_BROWSER_FIXTURE_PORT", "8000"))) as server:
+        print(f"Browser fixture ready at http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import os
 import re
 from contextlib import closing
@@ -19,6 +20,8 @@ def check_database(path):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Database integrity check failed")
+        if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise ValueError("Database foreign key check failed")
 
 
 def legacy_captures(database):
@@ -29,7 +32,13 @@ def legacy_captures(database):
         query = "SELECT filename FROM media_assets"
         if "encrypted_content" in columns:
             query += " WHERE encrypted_content IS NULL"
-        return {row[0] for row in connection.execute(query)}
+        names = {row[0] for row in connection.execute(query)}
+        if any(
+            not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{32}\.jpg", name)
+            for name in names
+        ):
+            raise ValueError("Invalid legacy capture reference")
+        return names
 
 
 def backup(source, archive, captures=None):
@@ -95,6 +104,8 @@ def write_backup(staged, source, directory, referenced):
 
 
 def restore(archive, target):
+    if Path(target).is_symlink():
+        raise ValueError("Restore target cannot be a symbolic link")
     target = Path(target).resolve()
     target.mkdir(parents=True, exist_ok=True)
     if any(target.iterdir()):
@@ -144,14 +155,62 @@ def _extract_verified(archive, target):
                 raise ValueError("Backup checksum mismatch")
 
 
+def verify_archive(archive, *, keys=None):
+    """Exercise a current release with production storage checks on a private temporary copy."""
+    from app import create_app, db
+    from app.restore_validation import validate_records
+
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="smart-lock-recovery-") as directory:
+        data = Path(directory).resolve() / "data"
+        restore(archive, data)
+        restored = time.monotonic()
+        uri = (data / "smart_lock.db").as_uri()
+        config = {
+            "DEPLOYMENT_ENV": "production",
+            "AUTO_INIT_DB": False,
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{uri}?mode=ro&uri=true",
+            "UPLOAD_FOLDER": str(data / "captures"),
+        }
+        if keys is not None:
+            config["SECRET_KEY"], config["JWT_SECRET_KEY"] = keys
+        app = create_app(config)
+        with app.app_context():
+            try:
+                counts = validate_records()
+            finally:
+                db.session.remove()
+                db.engine.dispose()
+    return {
+        "records": counts,
+        "restore_seconds": round(restored - start, 4),
+        "total_seconds": round(time.monotonic() - start, 4),
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["backup", "restore"])
+    parser.add_argument("operation", choices=["backup", "restore", "verify"])
     parser.add_argument("archive")
     parser.add_argument("--data", default="/data")
     args = parser.parse_args()
-    if args.operation == "backup":
-        backup(args.data, args.archive)
+    if args.operation == "verify":
+        # In the backend container app is installed beside this script.
+        import sys
+
+        source = Path(__file__).resolve().parents[1] / "apps/api"
+        if source.is_dir():
+            sys.path.insert(0, str(source))
+        try:
+            result = verify_archive(args.archive)
+        except Exception as error:
+            raise SystemExit(
+                f"Recovery rejected ({type(error).__name__}). Check archive, version and keys."
+            ) from None
+        print(json.dumps(result, sort_keys=True))
     else:
-        restore(args.archive, args.data)
-    print("Backup integrity verified. Keep application secrets in a separate protected backup.")
+        if args.operation == "backup":
+            backup(args.data, args.archive)
+        else:
+            restore(args.archive, args.data)
+        print("Backup integrity verified. Keep application secrets in a separate protected backup.")
