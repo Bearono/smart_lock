@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import zipfile
 
@@ -32,6 +33,7 @@ FILES = (
     "apps/android/test_jvm.py",
     "apps/android/version.properties",
     "apps/api/README.md",
+    "apps/api/app/verification_checks.json",
     "apps/api/config.py",
     "apps/api/requirements.lock",
     "apps/api/requirements.txt",
@@ -114,20 +116,65 @@ def source_digest(hashes):
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
 
-CHECK_NAMES = (
-    "repository",
-    "inventory",
-    "python-lint",
-    "python-format",
-    "protocol-wheel",
-    "backend",
-    "operations",
-    "frontend-tests",
-    "frontend-lint",
-    "frontend-types",
-    "frontend-format",
-    "frontend-build",
+CHECK_NAMES = tuple(
+    json.loads((ROOT / "apps/api/app/verification_checks.json").read_text(encoding="utf-8"))
 )
+PUBLIC_REPORT = "public/security-report.json"
+SUMMARY_FIELDS = {
+    "created_at",
+    "scope",
+    "passed",
+    "checks",
+    "source_digest",
+    "git_sha",
+    "environment",
+    "state",
+    "run_id",
+}
+
+
+def validate_manifest(report, hashes):
+    """Use the same evidence contract at packaging and offline receipt."""
+    if (
+        not isinstance(report, dict)
+        or set(report) != SUMMARY_FIELDS | {"artifacts", "source_hashes"}
+        or report["passed"] is not True
+        or report["state"] != "passed"
+        or report["source_hashes"] != hashes
+        or report["source_digest"] != source_digest(hashes)
+        or not isinstance(report["checks"], list)
+        or len(report["checks"]) != len(CHECK_NAMES)
+        or any(
+            not isinstance(item, dict)
+            or item.get("name") != name
+            or type(item.get("exit_code")) is not int
+            or item["exit_code"] != 0
+            for item, name in zip(report["checks"], CHECK_NAMES, strict=True)
+        )
+    ):
+        raise ValueError(
+            "Run python manage.py verify after the last source change before packaging"
+        )
+    expected = {name + ".log" for name in CHECK_NAMES} | {PUBLIC_REPORT}
+    artifacts = report["artifacts"]
+    if (
+        not isinstance(artifacts, dict)
+        or set(artifacts) != expected
+        or not all(is_sha256(value) for value in artifacts.values())
+    ):
+        raise ValueError("Incomplete verification artifact manifest")
+
+
+def is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def validate_summary(report, raw):
+    if hashlib.sha256(raw).hexdigest() != report["artifacts"][PUBLIC_REPORT]:
+        raise ValueError("Verification artifact changed: " + PUBLIC_REPORT)
+    expected = {key: report[key] for key in SUMMARY_FIELDS}
+    if json.dumps(json.loads(raw), sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ValueError("Published summary and verification manifest describe different runs")
 
 
 def release_evidence(evidence, hashes):
@@ -136,49 +183,19 @@ def release_evidence(evidence, hashes):
         raise ValueError("The verification manifest must be a regular file")
     raw = manifest.read_bytes()
     report = json.loads(raw)
-    summary_fields = {
-        "created_at",
-        "scope",
-        "passed",
-        "checks",
-        "source_digest",
-        "git_sha",
-        "environment",
-        "state",
-        "run_id",
-    }
-    if (
-        not isinstance(report, dict)
-        or set(report) != summary_fields | {"artifacts", "source_hashes"}
-        or report.get("passed") is not True
-        or report.get("state") != "passed"
-        or report.get("source_hashes") != hashes
-        or report.get("source_digest") != source_digest(hashes)
-        or [(item["name"], item["exit_code"]) for item in report["checks"]]
-        != [(name, 0) for name in CHECK_NAMES]
-    ):
-        raise ValueError(
-            "Run python manage.py verify after the last source change before packaging"
-        )
-    expected = {name + ".log" for name in CHECK_NAMES} | {"public/security-report.json"}
-    if set(report.get("artifacts", {})) != expected:
-        raise ValueError("Incomplete verification artifact manifest")
+    validate_manifest(report, hashes)
     contents = {"verification.json": raw}
-    for name in sorted(expected):
+    for name, digest in sorted(report["artifacts"].items()):
         path = evidence / name
         if path.is_symlink() or not path.resolve().is_relative_to(evidence):
             raise ValueError(f"Invalid verification artifact: {name}")
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != report["artifacts"][name]:
-            raise ValueError(f"Verification artifact changed: {name}")
-        # Full logs can contain machine paths or diagnostic context. Keep them local;
-        # their hashes remain in the manifest so an operator can verify them later.
-        if name == "public/security-report.json":
+        # Full logs can contain machine paths or diagnostic context. Keep them local.
+        if name == PUBLIC_REPORT:
+            validate_summary(report, data)
             contents[name] = data
-    if json.loads(contents["public/security-report.json"]) != {
-        key: report[key] for key in summary_fields
-    }:
-        raise ValueError("Published summary and verification manifest describe different runs")
+        elif hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"Verification artifact changed: {name}")
     return contents
 
 

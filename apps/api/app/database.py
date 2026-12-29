@@ -40,26 +40,46 @@ def _validate(proof):
         raise CredentialStorageError("Missing or invalid storage binding")
 
 
+# The marker subquery always returns one row, even if the binding was lost.
+# Read both in a single snapshot so a missing half cannot look like a new store.
+_marker = select(
+    select(PortalMigration.version)
+    .where(PortalMigration.version == BINDING_VERSION)
+    .exists()
+    .label("registered")
+).subquery()
+_binding = (
+    select(
+        _marker.c.registered, StorageBinding.id, StorageBinding.proof, StorageBinding.quarantined
+    )
+    .select_from(_marker)
+    .outerjoin(StorageBinding, StorageBinding.id == 1)
+)
+
+
+def _check_binding(row, *, initializing=False, allow_quarantine=False):
+    production = current_app.config["DEPLOYMENT_ENV"] == "production"
+    if row.id is None and not row.registered and (initializing or not production):
+        return
+    if row.id is None or not row.registered:
+        raise CredentialStorageError("Incomplete storage binding, restore a verified backup")
+    if not production:
+        raise CredentialStorageError("Production storage requires production configuration")
+    _validate(row.proof)
+    if not allow_quarantine and row.quarantined is not False:
+        raise CredentialStorageError("Offline recovery review required")
+
+
 def require_binding(*, allow_quarantine=False):
-    if current_app.config["DEPLOYMENT_ENV"] == "production":
-        # Return the connection before a route uses separate admission or replay transactions.
-        with db.engine.connect() as connection:
-            row = connection.execute(
-                select(StorageBinding.proof, StorageBinding.quarantined).where(
-                    StorageBinding.id == 1
-                )
-            ).one_or_none()
-        _validate(row.proof if row else None)
-        if not allow_quarantine and row.quarantined:
-            raise CredentialStorageError("Offline recovery review required")
+    # Return the connection before a route uses separate admission or replay transactions.
+    with db.engine.connect() as connection:
+        row = connection.execute(_binding).one()
+    _check_binding(row, allow_quarantine=allow_quarantine)
 
 
 def check_existing_binding():
-    row = db.session.get(StorageBinding, 1)
-    if row is not None:
-        _validate(row.proof)
-    elif db.session.get(PortalMigration, BINDING_VERSION):
-        raise CredentialStorageError("Missing storage binding, restore a verified backup")
+    row = db.session.execute(_binding).one()
+    _check_binding(row, initializing=True, allow_quarantine=True)
 
 
 def bind_storage():

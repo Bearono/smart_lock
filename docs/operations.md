@@ -33,7 +33,7 @@ python manage.py verify-release --check releases/candidate/delivery
 1. 只复制交付清单里的源码到临时目录。先核对构建输入，再执行独立的 npm 安装、npm 审计和 OSV 批量查询。联网审计会发送公开包名和版本。Python 沿用调用者准备的环境，协议包从快照加载。离线复查无需安装 SDK 或访问网络。
 2. 同一份源码依次运行软件验收、设备测试、JVM 测试和 Android 调试包构建。浏览器覆盖 Chromium、WebKit 和真实 HTTP 交互。两次 Docker 验收分别模拟未挂载和已挂载验收报告。并行运行 8 路、310 秒的临时 SQLite 压测。每路至少续期一次，每类请求 p95 不超过 500 毫秒。主机负载可能影响数据，在指定验收机器上复测。
 3. 全部通过并复核原工作区摘要之后，才发布 `delivery/`。其中有源码 ZIP、调试 APK、[CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/) 清单、审计结果、容器和运维报告。原始日志、浏览器截图、软件验收目录保留在外层供内部排查。生产镜像只挂载 `verification/public`，如需更换报告目录，配置 `SMART_LOCK_VERIFICATION_DIR` 指向 `verification`。
-4. 通过独立可信渠道保管命令末尾的 `evidence.json` SHA-256 和发布人记录。接收方先确认该摘要来源，再用可信版本的 `--check` 复算文件、源码和验收结果。摘要不能证明发布人身份。调试 APK 不能替代受控的正式签名和升级验证。
+4. 通过独立可信渠道保管命令末尾的 `evidence.json` SHA-256 和发布人记录。接收方先确认该摘要来源，再用可信版本的 `--check` 复算文件、源码和验收结果。可追加 `--expected-sha256 "$EVIDENCE_SHA256"`，在读取清单内容前比对独立保存的摘要。未提供该参数时只校验包内一致性。摘要不能证明发布人身份。调试 APK 不能替代受控的正式签名和升级验证。
 
 清单覆盖直接声明的固定版本 Python 包、npm 锁文件、基础镜像和 Actions 提交。系统包、未列明的传递依赖、硬件库、JDK、模型和实际运行时文件仍需单独核查。按 [Docker 镜像固定建议](https://docs.docker.com/build/building/best-practices/#pin-base-image-versions)和 [GitHub 工作流安全建议](https://docs.github.com/en/actions/reference/security/secure-use)更新固定摘要时，先复核来源、版本和多架构支持，再重跑两个架构的 CI。固定摘要后仍需主动引入补丁。
 
@@ -41,7 +41,7 @@ python manage.py verify-release --check releases/candidate/delivery
 
 Gunicorn 在只读容器和 Pi 服务中关闭了未使用的[控制套接字](https://gunicorn.org/reference/settings/#control-socket-disable)，进程生命周期由 Compose 或 systemd 管理。容器验收分别检查业务响应和服务日志。启动、重启或关闭时有警告或错误，即使就绪探针通过也要排查。
 
-- 生产版在 API 和就绪探针中校验应用密钥与 JWT 密钥的数据库绑定。密钥错误或恢复隔离时应检查配置与审计记录，禁止重新初始化以绕过隔离。每条 SQLite 连接启用外键和安全删除。数据库锁竞争或连接池超时返回 503 和 `Retry-After`。遇到容量耗尽，先确认剩余空间与日志增长，停止非必要写入，禁止手工删除数据库日志。复验启动、外键、业务状态与中断前后的审计记录。写请求遇到不确定结果，先查原请求和执行回执，避免重复下发。
+- 生产版在 API、就绪探针和运维命令中校验两把密钥与数据库的绑定。开发配置无法使用已绑定的生产库，即使两把密钥正确也不能解除恢复隔离。绑定记录和迁移标记缺一时，先从已验证的备份恢复。密钥错误或恢复隔离时应检查配置与审计记录，禁止重新初始化以绕过隔离。每条 SQLite 连接启用外键和安全删除。数据库锁竞争或连接池超时返回 503 和 `Retry-After`。遇到容量耗尽，先确认剩余空间与日志增长，停止非必要写入，禁止手工删除数据库日志。复验启动、外键、业务状态与中断前后的审计记录。写请求遇到不确定结果，先查原请求和执行回执，避免重复下发。
 - Web、API 与可选通知进程按 [Docker 重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)设置异常退出最多重试 5 次。迁移任务不会自动重试。主机重启后按部署流程启动并验证服务。单纯出现 `unhealthy` 不会触发该重启策略，需外部监测和处置。
 - 通知进程检查本地 SMTP 配置后再领取任务。每次完成轮询或单条投递尝试后更新容器内心跳，超过 90 秒或时钟异常时探测失败。心跳反映队列进度，投递成功率需另外核对。未配置邮件的部署仍需有人值守站内报警。
 

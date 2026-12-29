@@ -215,6 +215,31 @@ class CoursePackagingTests(unittest.TestCase):
                     self.assertNotIn("verification/extra.json", bundle.namelist())
                     self.assertNotIn("verification/tls-stack.log", bundle.namelist())
                     self.assertFalse(any(name.endswith(".log") for name in bundle.namelist()))
+                with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+                    from verify_release import check_archive
+
+                digest = PACKAGE.source_digest(PACKAGE.source_hashes())
+                verified = check_archive(archive, digest)
+                verified["checks"][0]["exit_code"] = False
+                with self.assertRaises(ValueError):
+                    PACKAGE.validate_manifest(verified, PACKAGE.source_hashes())
+                # Rebuilding the ZIP index must not hide a missing or unrelated summary.
+                with zipfile.ZipFile(archive) as bundle:
+                    files = {key: bundle.read(key) for key in bundle.namelist()}
+                summary = "verification/public/security-report.json"
+                for replacement in (None, b"{}"):
+                    changed = root / "incomplete.zip"
+                    manifest = json.loads(files["RELEASE_MANIFEST.json"])
+                    if replacement is None:
+                        del manifest["files"][summary]
+                    else:
+                        manifest["files"][summary] = hashlib.sha256(replacement).hexdigest()
+                    with zipfile.ZipFile(changed, "w") as bundle:
+                        for key in manifest["files"]:
+                            bundle.writestr(key, replacement if key == summary else files[key])
+                        bundle.writestr("RELEASE_MANIFEST.json", json.dumps(manifest))
+                    with self.assertRaises(ValueError):
+                        check_archive(changed, digest)
                 (evidence / "backend.log").write_text("different run")
                 with self.assertRaisesRegex(ValueError, "artifact changed"):
                     PACKAGE.package(root / "stale.zip", evidence)
@@ -261,6 +286,7 @@ class CoursePackagingTests(unittest.TestCase):
             "tools/check_compose.py",
             "tools/verify.py",
             "tools/package_release.py",
+            "apps/api/app/verification_checks.json",
             "requirements-dev.txt",
             "pyproject.toml",
             "apps/android/build_sdk.py",

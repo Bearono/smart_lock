@@ -9,6 +9,11 @@ import json
 import re
 
 
+CHECK_NAMES = tuple(
+    json.loads(Path(__file__).with_name("verification_checks.json").read_text(encoding="utf-8"))
+)
+
+
 def verification_report():
     path = Path(current_app.config["SECURITY_REPORT_PATH"])
     try:
@@ -23,13 +28,13 @@ def verification_report():
         ):
             return None
         checks = report.get("checks")
-        if not isinstance(checks, list) or len(checks) > 30:
+        if not isinstance(checks, list) or len(checks) > len(CHECK_NAMES):
             return None
         clean = []
-        for check in checks:
+        for index, check in enumerate(checks):
             if (
                 not isinstance(check, dict)
-                or not isinstance(check.get("name"), str)
+                or check.get("name") != CHECK_NAMES[index]
                 or type(check.get("exit_code")) is not int
             ):
                 return None
@@ -37,7 +42,9 @@ def verification_report():
         state = report.get("state", "passed" if report["passed"] else "failed")
         if state not in ("running", "failed", "passed") or report["passed"] != (state == "passed"):
             return None
-        if state == "passed" and (not clean or any(check["exit_code"] != 0 for check in clean)):
+        if state == "passed" and len(clean) != len(CHECK_NAMES):
+            return None
+        if state != "failed" and any(check["exit_code"] != 0 for check in clean):
             return None
         return {
             **{key: report[key] for key in keys},
@@ -45,7 +52,7 @@ def verification_report():
             "state": state,
             "checks": clean,
         }
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
 
 

@@ -12,7 +12,19 @@ ROOT = Path(__file__).resolve().parents[3]
 with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
     from check_runtime import check_runtime
     from inventory import build_inputs, inventory, npm_components
-    from verify_release import check_delivery, validate_operations, review, checksum, FILES, STEPS
+    from verify_release import (
+        check_delivery,
+        validate_operations,
+        validate_docker,
+        review,
+        checksum,
+        FILES,
+        STEPS,
+        RECOVERY_CHECKS,
+        DOCKER_CHECKS,
+        SIMULATOR_CHECKS,
+        TLS_CHECKS,
+    )
 
 
 class ReleaseReviewTests(unittest.TestCase):
@@ -85,8 +97,9 @@ class ReleaseReviewTests(unittest.TestCase):
             "load": load,
             "recovery": {
                 "records": {"transitions": 100},
-                "checks": ["key_rotation", "quarantine", "disabled_devices"],
+                "checks": list(RECOVERY_CHECKS),
             },
+            "retention": ["audit", "preview", "bounded_apply", "recheck"],
         }
         validate_operations(result, "current")
         with self.assertRaises(ValueError):
@@ -95,10 +108,41 @@ class ReleaseReviewTests(unittest.TestCase):
             (load, {"min_renewals_per_worker": 0}),
             (rows["alarms"], {"p95_ms": 501}),
             (load, {"requests": 599}),
-            (result["recovery"], {"checks": []}),
+            (result["recovery"], {"checks": list(RECOVERY_CHECKS[1:])}),
+            (result, {"retention": []}),
         ):
             with patch.dict(data, changes), self.assertRaises(ValueError):
                 validate_operations(result, "current")
+
+    def test_docker_acceptance_requires_full_evidence_for_the_selected_mode(self):
+        tls = {
+            "passed": True,
+            "checks": [*sorted(TLS_CHECKS), "a fresh deployment reports missing evidence"],
+        }
+        simulator = {
+            "passed": True,
+            "checks": dict.fromkeys(SIMULATOR_CHECKS, True),
+            "final_state": {"reported_status": "LOCKED"},
+        }
+        report = {
+            "source_digest": "current",
+            "verification_mounted": False,
+            "checks": list(DOCKER_CHECKS),
+            "tls": tls,
+            "simulator": simulator,
+        }
+        validate_docker(report, "current", False)
+        for data, changes in (
+            (report, {"checks": ["service-logs"]}),
+            (tls, {"checks": tls["checks"][1:]}),
+            (tls, {"checks": ["unknown", *tls["checks"][1:]]}),
+            (tls, {"checks": tls["checks"] + tls["checks"][:1]}),
+            (simulator, {"checks": {"automatic_relock_observed": True}}),
+        ):
+            with patch.dict(data, changes), self.assertRaises(ValueError):
+                validate_docker(report, "current", False)
+        with patch.dict(report, verification_mounted=True), self.assertRaises(ValueError):
+            validate_docker(report, "current", True)
 
     def test_partial_or_modified_delivery_fails_offline(self):
         with TemporaryDirectory() as temp:
@@ -111,12 +155,28 @@ class ReleaseReviewTests(unittest.TestCase):
                 "files": {name: checksum(directory / name) for name in FILES},
                 "source_digest": "current",
                 "passed": True,
-                "steps": dict.fromkeys(STEPS),
+                "steps": {name: {"seconds": 0.1, "log_sha256": "b" * 64} for name in STEPS},
             }
-            (directory / "evidence.json").write_text(json.dumps(manifest))
+            evidence = directory / "evidence.json"
+            for invalid in (
+                None,
+                {},
+                {"seconds": 1},
+                {"seconds": False, "log_sha256": "c" * 64},
+                {"seconds": -1, "log_sha256": "d" * 64},
+                {"seconds": float("nan"), "log_sha256": "e" * 64},
+                {"seconds": 1, "log_sha256": "invalid"},
+            ):
+                with patch.dict(manifest["steps"], browser=invalid):
+                    evidence.write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(ValueError, "Incomplete verification"):
+                        check_delivery(directory)
+            evidence.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "Unexpected evidence"):
+                check_delivery(directory, "a" * 64)
             (directory / "app-debug.apk").write_bytes(b"modified")
             with self.assertRaisesRegex(ValueError, "file changed"):
-                check_delivery(directory)
+                check_delivery(directory, checksum(evidence))
 
     def test_failure_before_install_leaves_no_delivery_and_refuses_reuse(self):
         with (

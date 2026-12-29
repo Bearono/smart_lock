@@ -1,0 +1,14 @@
+[
+  "repository",
+  "inventory",
+  "python-lint",
+  "python-format",
+  "protocol-wheel",
+  "backend",
+  "operations",
+  "frontend-tests",
+  "frontend-lint",
+  "frontend-types",
+  "frontend-format",
+  "frontend-build"
+]

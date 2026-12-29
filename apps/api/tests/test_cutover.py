@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from verify_operations import deployment, seed, PHOTO, CONTENT
-from app import db
+from app import create_app, db
+from app.database import BINDING_VERSION
 from app.credential_storage import CredentialStorageError
 from app.entry_flow import EntryAttempt
 from app.models import (
@@ -28,6 +29,7 @@ from app.models import (
     LoginChallenge,
     MediaAsset,
     MFACredential,
+    PortalMigration,
     StorageBinding,
     UnlockToken,
     User,
@@ -233,6 +235,45 @@ class CutoverTests(unittest.TestCase):
         with deployment(self.data, self.keys) as app, app.app_context():
             StorageBinding.query.delete()
             db.session.commit()
+            with self.assertRaises(CredentialStorageError):
+                upgrade_schema()
+
+    def test_development_config_cannot_open_production_or_release_recovery(self):
+        with deployment(self.data, self.keys) as production, production.app_context():
+            seed(1, 60)
+        dev = create_app(
+            {
+                "DEPLOYMENT_ENV": "development",
+                "SECRET_KEY": self.keys[0],
+                "JWT_SECRET_KEY": self.keys[1],
+                "SQLALCHEMY_DATABASE_URI": "sqlite:///" + (self.data / "smart_lock.db").as_posix(),
+                "AUTO_INIT_DB": False,
+            }
+        )
+        with dev.app_context():
+            self.addCleanup(db.engine.dispose)
+        client, cli = dev.test_client(), dev.test_cli_runner()
+        for held in (False, True):
+            with deployment(self.data, self.keys) as app, app.app_context():
+                db.session.get(StorageBinding, 1).quarantined = held
+                db.session.commit()
+            with self.subTest(held=held):
+                self.assertEqual(client.get("/health/live").status_code, 200)
+                self.assertEqual(client.get("/health/ready").status_code, 503)
+                response = client.get("/api/account/session")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json["code"], "CREDENTIAL_STORAGE_UNAVAILABLE")
+                for args in (["init-db"], ["ops-metrics"], ["release-recovery", "--reviewed"]):
+                    self.assertIsInstance(cli.invoke(args=args).exception, CredentialStorageError)
+        with deployment(self.data, self.keys) as app, app.app_context():
+            self.assertTrue(db.session.get(StorageBinding, 1).quarantined)
+
+    def test_missing_binding_marker_blocks_traffic_and_reinitialization(self):
+        with deployment(self.data, self.keys) as app, app.app_context():
+            db.session.delete(db.session.get(PortalMigration, BINDING_VERSION))
+            db.session.commit()
+            self.assertEqual(app.test_client().get("/health/ready").status_code, 503)
+            self.assertEqual(app.test_client().get("/api/account/session").status_code, 503)
             with self.assertRaises(CredentialStorageError):
                 upgrade_schema()
 

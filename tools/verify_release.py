@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -14,8 +15,17 @@ import tempfile
 import time
 import zipfile
 
-from package_release import CHECK_NAMES, ROOT, package, source_digest, source_hashes
-from verify_docker import snapshot
+from package_release import (
+    PUBLIC_REPORT,
+    ROOT,
+    is_sha256,
+    package,
+    source_digest,
+    source_hashes,
+    validate_manifest,
+    validate_summary,
+)
+from verify_docker import DOCKER_CHECKS, snapshot
 
 STEPS = (
     "npm-ci",
@@ -30,6 +40,70 @@ STEPS = (
     "docker-mounted",
     "operations",
 )
+RECOVERY_CHECKS = (
+    "counts",
+    "checksum_rejection",
+    "wrong_key_rejection",
+    "key_rotation",
+    "quarantine",
+    "disabled_devices",
+    "database_match",
+    "readiness",
+    "revoked_session",
+    "private_media",
+    "history",
+)
+# These must be observed independently in both deployments. A count alone cannot
+# distinguish a replacement entry from the missing check it would conceal.
+TLS_CHECKS = {
+    "only backend and web stay running by default",
+    "trusted TLS certificate and frontend response",
+    "bundled entryway image in frontend styles",
+    "local entryway WebP delivered over TLS",
+    "bundled living-room image in frontend styles",
+    "local living-room WebP delivered over TLS",
+    "HTTP preview readiness",
+    "HTTP preview and HTTPS serve the same frontend",
+    "TLS response security headers",
+    "anonymous session rejected",
+    "resident password creates browser session",
+    "resident can read own workspace",
+    "resident excluded from management",
+    "password challenge",
+    "MFA browser login without bearer body",
+    "concurrent scrypt logins fit production memory budget",
+    "Secure HttpOnly Strict cookie",
+    "authenticated session restored",
+    "missing CSRF rejected",
+    "incorrect CSRF rejected",
+    "alarm created through TLS proxy",
+    "acknowledged alarm stays pending and unhandled",
+    "shared alarm metrics after acknowledgement",
+    "operator metrics match worker data",
+    "fresh deployment retention check",
+    "administrator transition and history agree",
+    "stale revision rejected by API behind proxy",
+    "valid CSRF logout",
+    "browser cookie cleared",
+    "copied old cookie revoked",
+    "access logs capture latency without request targets",
+    "revocation persists across workers and restart",
+    "notification worker passes its queue heartbeat",
+    "no service warnings or errors after restart and worker shutdown",
+    "fresh secrets and recovery hold",
+    "offline backup read with container secrets",
+}
+SIMULATOR_CHECKS = {
+    "automatic_relock_observed",
+    "changed_identity_and_expired_commands_rejected",
+    "jammed_bolt_does_not_report_success",
+    "missing_feedback_is_unknown",
+    "opening_receipt_survives_relock_and_idempotent_collection",
+    "panel_is_read_only_and_viewer_credentials_cannot_control_lock",
+    "panel_reflects_actual_execution_once",
+    "request_replay_rejected_and_command_retry_idempotent",
+    "unsigned_and_modified_requests_rejected",
+}
 FILES = {
     "source.zip",
     "source.zip.sha256",
@@ -62,6 +136,15 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def valid_step(step):
+    if not isinstance(step, dict) or set(step) != {"seconds", "log_sha256"}:
+        return False
+    seconds = step["seconds"]
+    return (
+        type(seconds) in (int, float) and 0 <= seconds < math.inf and is_sha256(step["log_sha256"])
+    )
+
+
 def validate_operations(report, digest):
     load = report["load"]
     rows = load["requests_by_operation"]
@@ -71,6 +154,7 @@ def validate_operations(report, digest):
         and load["passed"] is True
         and load["workers"] == 8
         and load["target_seconds"] == 310
+        and math.isfinite(load["elapsed_seconds"])
         and load["elapsed_seconds"] >= 310
         and load["min_renewals_per_worker"] >= 1
         and load["min_cycles_per_worker"] >= 3
@@ -78,7 +162,8 @@ def validate_operations(report, digest):
         and all(row["requests"] > 0 and 0 < row["p95_ms"] <= 500 for row in rows.values())
         and sum(row["requests"] for row in rows.values()) == load["requests"]
         and report["recovery"]["records"]["transitions"] == rows["transition"]["requests"]
-        and {"key_rotation", "quarantine", "disabled_devices"} <= set(report["recovery"]["checks"]),
+        and report["recovery"]["checks"] == list(RECOVERY_CHECKS)
+        and report["retention"] == ["audit", "preview", "bounded_apply", "recheck"],
         "Operations results incomplete, slow or from another snapshot",
     )
 
@@ -89,7 +174,9 @@ def check_archive(path, digest):
         files = json.loads(archive.read("RELEASE_MANIFEST.json"))["files"]
         require(
             len(members) == len(set(members))
-            and set(members) == set(files) | {"RELEASE_MANIFEST.json"},
+            and set(members) == set(files) | {"RELEASE_MANIFEST.json"}
+            and {name for name in files if name.startswith("verification/")}
+            == {"verification/verification.json", "verification/" + PUBLIC_REPORT},
             "Unexpected archive contents",
         )
         for name, expected in files.items():
@@ -100,20 +187,40 @@ def check_archive(path, digest):
         hashes = {
             name: value for name, value in files.items() if not name.startswith("verification/")
         }
-        require(
-            hashes == verification["source_hashes"]
-            and source_digest(hashes) == digest
-            and verification["source_digest"] == digest
-            and verification["passed"] is True
-            and [(row["name"], row["exit_code"]) for row in verification["checks"]]
-            == [(name, 0) for name in CHECK_NAMES],
-            "Unverified source snapshot",
-        )
+        require(hashes and source_digest(hashes) == digest, "Unverified source snapshot")
+        validate_manifest(verification, hashes)
+        validate_summary(verification, archive.read("verification/" + PUBLIC_REPORT))
         return verification
 
 
-def check_delivery(directory):
-    """Read-only offline check. The manifest digest must be authenticated separately."""
+def validate_docker(report, digest, mounted):
+    tls = report["tls"]
+    checks = tls["checks"]
+    mode = (
+        "mounted acceptance matches the running image"
+        if mounted
+        else "a fresh deployment reports missing evidence"
+    )
+    simulator = report["simulator"]
+    require(
+        report["source_digest"] == digest
+        and report["verification_mounted"] is mounted
+        and report["checks"] == list(DOCKER_CHECKS)
+        and tls["passed"] is True
+        and isinstance(checks, list)
+        and all(isinstance(name, str) for name in checks)
+        and len(checks) == len(TLS_CHECKS) + 1
+        and set(checks) == TLS_CHECKS | {mode}
+        and simulator["passed"] is True
+        and set(simulator["checks"]) == SIMULATOR_CHECKS
+        and all(value is True for value in simulator["checks"].values())
+        and simulator["final_state"]["reported_status"] == "LOCKED",
+        "Docker checks incomplete",
+    )
+
+
+def check_delivery(directory, expected_sha256=None):
+    """Compare against a separately authenticated digest when supplied."""
     require(
         {item.name for item in directory.iterdir()} == FILES | {"evidence.json"},
         "Release missing files or contains additional data",
@@ -122,10 +229,19 @@ def check_delivery(directory):
         all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
         "Expected regular files",
     )
-    report = read(directory / "evidence.json")
+    raw = (directory / "evidence.json").read_bytes()
+    manifest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None:
+        require(manifest == expected_sha256, "Unexpected evidence.json SHA-256")
+    report = json.loads(raw)
     digest = report["source_digest"]
+    steps = report.get("steps")
     require(
-        report["passed"] is True and set(report["steps"]) == set(STEPS), "Incomplete verification"
+        report.get("passed") is True
+        and isinstance(steps, dict)
+        and set(steps) == set(STEPS)
+        and all(valid_step(step) for step in steps.values()),
+        "Incomplete verification",
     )
     require(
         report["files"] == {name: checksum(directory / name) for name in FILES},
@@ -161,20 +277,12 @@ def check_delivery(directory):
         read(directory / "npm-audit.json")["metadata"]["vulnerabilities"]["total"] == 0,
         "Npm audit failed",
     )
-    for name, mounted in (("docker-clean", False), ("docker-mounted", True)):
-        docker = read(directory / (name + ".json"))
-        require(
-            docker["source_digest"] == digest
-            and docker["verification_mounted"] is mounted
-            and "service-logs" in docker["checks"]
-            and docker["tls"]["passed"] is True
-            and docker["simulator"]["passed"] is True
-            and bool(docker["simulator"]["checks"])
-            and all(value is True for value in docker["simulator"]["checks"].values())
-            and docker["simulator"]["final_state"]["reported_status"] == "LOCKED",
-            "Docker checks incomplete",
-        )
-    return checksum(directory / "evidence.json")
+    validate_docker(read(directory / "docker-clean.json"), digest, False)
+    validate_docker(read(directory / "docker-mounted.json"), digest, True)
+    require(
+        checksum(directory / "evidence.json") == manifest, "Manifest changed during verification"
+    )
+    return manifest
 
 
 def review(output, options):
@@ -348,6 +456,7 @@ def review(output, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", type=Path, help="Verify a candidate directory offline")
+    parser.add_argument("--expected-sha256", help="Trusted evidence.json SHA-256 for --check")
     parser.add_argument(
         "--output",
         type=Path,
@@ -360,8 +469,10 @@ def main():
     parser.add_argument("--hamcrest", type=Path, default=android / "hamcrest-core-1.3.jar")
     options = parser.parse_args()
     if options.check:
-        manifest = check_delivery(options.check)
+        manifest = check_delivery(options.check, options.expected_sha256)
     else:
+        if options.expected_sha256 is not None:
+            parser.error("--expected-sha256 requires --check")
         if not options.jdk:
             parser.error("--jdk required for a full build")
         manifest = review(options.output.resolve(), options)

@@ -519,6 +519,8 @@ class HomeContractsTests(unittest.TestCase):
     def test_report_loader_returns_only_allowlisted_metadata(self):
         import json
 
+        from app.security_evidence import CHECK_NAMES
+
         path = Path(self.tmp.name) / "report.json"
         self.app.config["SECURITY_REPORT_PATH"] = str(path)
         built = path.with_suffix(".sha256")
@@ -531,7 +533,7 @@ class HomeContractsTests(unittest.TestCase):
             source_digest="b" * 64,
             environment="isolated",
             passed=True,
-            checks=[{"name": "test", "exit_code": 0}],
+            checks=[{"name": name, "exit_code": 0} for name in CHECK_NAMES],
             secret="must not appear",
         )
         path.write_text(json.dumps(fields))
@@ -539,6 +541,27 @@ class HomeContractsTests(unittest.TestCase):
         self.assertEqual(result.json["verification"]["checks"][0]["exit_code"], 0)
         self.assertEqual(result.json["verification_status"], "passed")
         self.assertNotIn("must not appear", result.get_data(as_text=True))
+        checks = fields["checks"]
+        for invalid in (
+            checks[:1],
+            checks[:-1] + [checks[0]],
+            checks[::-1],
+            [dict(checks[0], exit_code=False), *checks[1:]],
+        ):
+            path.write_text(json.dumps(dict(fields, checks=invalid)))
+            rejected = self.client.get(
+                "/api/admin/security/evidence", headers=self.headers["operator"]
+            ).json
+            self.assertEqual(rejected["verification_status"], "invalid")
+            self.assertIsNone(rejected["verification"])
+        for state in ("running", "failed"):
+            path.write_text(json.dumps(dict(fields, checks=checks[:1], state=state, passed=False)))
+            partial = self.client.get(
+                "/api/admin/security/evidence", headers=self.headers["operator"]
+            ).json
+            self.assertEqual(partial["verification_status"], state)
+            self.assertFalse(partial["verification"]["passed"])
+        path.write_text(json.dumps(fields))
         built.write_text("c" * 64)
         mismatch = self.client.get(
             "/api/admin/security/evidence", headers=self.headers["operator"]

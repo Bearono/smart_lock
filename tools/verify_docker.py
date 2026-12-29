@@ -15,6 +15,16 @@ from check_runtime import check_runtime
 from package_release import ROOT, release_evidence, source_digest, source_hashes
 
 
+DOCKER_CHECKS = (
+    "compose",
+    "device-offline",
+    "device-tests",
+    "tls-stack",
+    "arm64-simulator",
+    "service-logs",
+)
+
+
 def snapshot(destination, hashes):
     """Stage only release inputs. Do not copy operator credentials or deployment data."""
     for name, digest in hashes.items():
@@ -156,14 +166,7 @@ def verify(output, evidence=None):
             {
                 "source_digest": source_digest(hashes),
                 "verification_mounted": bool(evidence),
-                "checks": [
-                    "compose",
-                    "device-offline",
-                    "device-tests",
-                    "tls-stack",
-                    "arm64-simulator",
-                    "service-logs",
-                ],
+                "checks": list(DOCKER_CHECKS),
             },
             indent=2,
         ),
